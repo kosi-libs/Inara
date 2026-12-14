@@ -10,10 +10,10 @@ import kotlin.test.assertTrue
 import org.jetbrains.kotlin.compiler.plugin.ExperimentalCompilerApi
 
 /**
- * Verifies the `shadow<Module>` extension function(s) - and their deprecated `shadow` counterparts -
- * generated alongside the implementation class(es)/builder(s) - see [buildShadowFunctions]: the
- * exact generated shape, then the runtime behaviour that sets it apart from a copy (the receiver
- * never sees what the shadowing module overrides).
+ * Verifies the `shadow<Module>` extension function(s) generated alongside the implementation
+ * class(es)/builder(s) - see [buildShadowFunctions]: the exact generated shape, then the runtime
+ * behaviour that sets it apart from a copy (the receiver never sees what the shadowing module
+ * overrides).
  */
 class DIModuleShadowTest {
 
