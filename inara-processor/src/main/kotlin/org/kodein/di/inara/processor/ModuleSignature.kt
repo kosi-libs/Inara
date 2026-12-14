@@ -10,11 +10,12 @@ import java.security.MessageDigest
 
 /**
  * The version of the code Inara generates, as far as the code generated for another module reads
- * it: the `Inara<Module>` class, its `<member>Binding` properties, the `<Module>Part` class, the
- * arguments classes and the `InaraSets` lookups. Bump it whenever one of them changes shape, so that
- * a module compiled by another version of Inara is reported instead of failing in generated code.
+ * it: the `Inara<Module>` class, its `<member>Binding` properties, the `Inara<Module>Copy` interface, the
+ * `<Module>Part` class, the arguments classes and the `InaraSets` lookups. Bump it whenever one of them
+ * changes shape, so that a module compiled by another version of Inara is reported instead of failing
+ * in generated code.
  */
-internal const val GENERATION_FORMAT = 1
+internal const val GENERATION_FORMAT = 2
 
 internal const val INARA_GENERATED_ANNOTATION = "org.kodein.di.inara.InaraGenerated"
 
@@ -38,8 +39,9 @@ internal fun signaturePropertyOf(packageName: String, baseName: String): MemberN
 /**
  * The signature of [model]: one line per thing the code generated for a module extending it depends
  * on, and that [model]'s own declaration decides - its `@DIModule` arguments, its `@DIModule`
- * supertypes, and every member it introduces (its own and those of its plain supertypes), sorted so
- * that declaration order doesn't matter. Members inherited from a `@DIModule` parent are left to that
+ * supertypes, every `@DIModule` it extends through a plain supertype (its `Inara<Module>Copy` interface
+ * extends theirs), and every member it introduces (its own and those of its plain supertypes), sorted
+ * so that declaration order doesn't matter. Members inherited from a `@DIModule` parent are left to that
  * parent's own signature.
  *
  * Each member line starts with `member <name> `, which [describeSignatureChanges] reads.
@@ -50,6 +52,10 @@ internal fun moduleSignature(model: ModuleModel): String = buildList {
     if (model.isComposed) add("composed")
     model.sets.filter { it.isListed }.map { it.qualifiedName }.sorted().forEach { add("lists $it") }
     model.parents.map { "parent ${it.moduleClassName.canonicalName}" + if (it.isRequired) " required" else "" }.sorted().forEach(::add)
+    val viaParents = model.parents.flatMapTo(HashSet()) { parent ->
+        listOf(parent.moduleClassName.canonicalName) + parent.model?.diModuleAncestors.orEmpty().map { it.moduleClassName.canonicalName }
+    }
+    model.diModuleAncestors.map { it.moduleClassName.canonicalName }.filter { it !in viaParents }.sorted().forEach { add("ancestor $it") }
     model.allMembers.filter { it.name !in model.parentByMemberName }.sortedBy { it.name }.forEach { add(memberSignatureLine(it)) }
 }.joinToString("\n")
 
@@ -87,50 +93,43 @@ internal fun describeSignatureChanges(recorded: String, current: String): String
         after.keys.filter { it !in before }.forEach { add("member '$it' added") }
         before.keys.filter { it !in after }.forEach { add("member '$it' removed") }
         after.keys.filter { it in before && before[it] != after[it] }.forEach { add("member '$it' changed") }
-        if (lines(recorded, "parent ") != lines(current, "parent ")) add("supertypes changed")
+        if (lines(recorded, "parent ") != lines(current, "parent ") || lines(recorded, "ancestor ") != lines(current, "ancestor ")) {
+            add("supertypes changed")
+        }
         if (lines(recorded, "composed") != lines(current, "composed")) add("'composed' changed")
         if (lines(recorded, "lists ") != lines(current, "lists ")) add("sets changed")
     }.joinToString(", ")
 }
 
 /**
- * Reports every `@DIModule` that a `@DIModule(composed = true)` module's generated code reads the
- * generated code of, and that is out of date: compiled by another version of Inara, or against another
- * version of a module it extends than the one the module is now compiled against. Its generated code
- * would otherwise fail to compile, or miss members, with no hint of the cause.
- *
- * The modules read are the composed module's direct `@DIModule` parents that come from another
- * compilation, and - through a `Part` built from parents (see [ModuleModel.hasPartFromParents]) -
- * that `Part`'s own provided parents, recursively. A module of this compilation is always up to date.
+ * Reports every library `@DIModule` ancestor in [libraryAncestors] - those coming from another
+ * compilation - that is out of date: compiled by another version of Inara, or against another version
+ * of a module it extends than the one the module is now compiled against. A module's generated code
+ * reads the generated code of every `@DIModule` ancestor - its `Inara<Module>` class implements their
+ * `Inara<Module>Copy` interface, and a composed module's builders read its parents' bindings - so it
+ * would otherwise fail to compile, or miss members, with no hint of the cause. A module of this
+ * compilation is always up to date.
  */
 internal fun checkReadModulesUpToDate(
     classDecl: KSClassDeclaration,
-    parents: List<ParentModel>,
+    libraryAncestors: List<KSClassDeclaration>,
     resolver: Resolver,
     currentSignature: (KSClassDeclaration) -> String?,
     reportError: (String, KSNode) -> Unit,
 ) {
-    val checked = HashSet<String>()
-    fun check(parent: ParentModel) {
-        if (!checked.add(parent.moduleClassName.canonicalName)) return
-        if (parent.declaration.containingFile == null) checkUpToDate(classDecl, parent, resolver, currentSignature, reportError)
-        val model = parent.model ?: return
-        if (parent.partClassName != null && model.hasPartFromParents) {
-            model.parents.filter { !it.isRequired }.forEach(::check)
-        }
-    }
-    parents.forEach(::check)
+    for (ancestor in libraryAncestors) checkUpToDate(classDecl, ancestor, resolver, currentSignature, reportError)
 }
 
 private fun checkUpToDate(
     classDecl: KSClassDeclaration,
-    parent: ParentModel,
+    ancestor: KSClassDeclaration,
     resolver: Resolver,
     currentSignature: (KSClassDeclaration) -> String?,
     reportError: (String, KSNode) -> Unit,
 ) {
-    val parentName = parent.declaration.simpleName.asString()
-    val generated = resolver.getClassDeclarationByName(resolver.getKSNameFromString(parent.generatedClassName.canonicalName))
+    val parentName = ancestor.simpleName.asString()
+    val generatedName = "${ancestor.packageName.asString()}.${inaraName(ancestor.generatedBaseName())}"
+    val generated = resolver.getClassDeclarationByName(resolver.getKSNameFromString(generatedName))
     if (generated == null) {
         reportError(
             "'$parentName' has no code generated by Inara: the library declaring it must run the Inara processor.",

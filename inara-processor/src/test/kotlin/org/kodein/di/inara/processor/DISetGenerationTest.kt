@@ -93,7 +93,7 @@ class DISetGenerationTest {
             """.trimMargin() in generated,
             generated,
         )
-        assertTrue("public class InaraAppModule(" in generated && ") : AppModule,\n    InaraSets {" in generated, generated)
+        assertTrue("public class InaraAppModule(" in generated && ") : AppModule,\n    InaraSets,\n    InaraAppModuleCopy {" in generated, generated)
         assertTrue(
             """
             |  override fun inaraSetOf(`set`: String): Set<*>? = when (set) {

@@ -5,10 +5,77 @@ import org.kodein.di.inara.Binding
 import org.kodein.di.inara.SuspendBinding
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNotSame
 import kotlin.test.assertSame
+import kotlin.test.assertTrue
+
+private object ManualCounterModule : CounterModule {
+    override fun next(): Int = 0
+    override val instance: Service = Service(0)
+    override fun keyed(key: String): Service = instance
+}
+
+private object ManualGreeterModule : GreeterModule {
+    override val greeting: Greeting = Greeting("Hello")
+}
 
 class ModuleCopyTest {
+    @Test
+    fun copyOfAShadow_copiesItsOverridesAndKeepsReadingTheShadowedModule() {
+        var builds = 0
+        val module = CounterModule(
+            next = Binding.provider { 0 },
+            instance = Binding.single { Service(id = builds++) },
+            keyed = Binding.multiplex { key -> Binding.single { Service(key.length) } },
+        )
+        val shadow = module.shadowCounterModule(keyed = Binding.multiplex { key -> Binding.single { Service(key.length * 10) } })
+
+        val copy = shadow.copyCounterModule()
+
+        // Not overridden by the shadow: still the shadowed module's own instance.
+        assertSame(module.instance, copy.instance)
+        assertSame(shadow.instance, copy.instance)
+        // Overridden by the shadow: the copy has its own state.
+        assertEquals(30, copy.keyed("abc").id)
+        assertNotSame(shadow.keyed("abc"), copy.keyed("abc"))
+        assertEquals(1, builds)
+    }
+
+    @Test
+    fun composedModuleOnAHandWrittenParent_cannotBeCopied() {
+        val module = ComposedModule(
+            greeterModule = ManualGreeterModule,
+            asyncCounterModule = AsyncCounterModule(nextAsync = SuspendBinding.provider { 1 }),
+            label = Binding.value("abc"),
+        )
+
+        assertEquals("Hello, Ada!", module.greet("Ada"))
+        assertFailsWith<IllegalStateException> { module.copyComposedModule() }
+        assertFailsWith<IllegalStateException> { module.copyComposedModule(label = Binding.value("xyz")) }
+    }
+
+    @Test
+    fun swappingInAParentNotBuiltAsThatModule_isAnError() {
+        val module = ComposedModule(
+            greeting = Binding.value(Greeting("Hi")),
+            nextAsync = SuspendBinding.provider { 1 },
+            label = Binding.value("abc"),
+        )
+        val inherited = InheritedModule(greeting = Binding.value(Greeting("Yo")), suffix = Binding.value("!"))
+
+        assertFailsWith<IllegalStateException> { module.copyComposedModule(greeterModule = ManualGreeterModule) }
+        // A generated module extending the parent holds bindings typed on its own module, not on the parent.
+        assertFailsWith<IllegalStateException> { module.copyComposedModule(greeterModule = inherited) }
+    }
+
+    @Test
+    fun handWrittenModule_cannotBeCopied() {
+        assertFailsWith<IllegalStateException> { ManualCounterModule.copyCounterModule() }
+        assertFailsWith<IllegalStateException> { ManualCounterModule.copyCounterModule(next = Binding.provider { 1 }) }
+        assertEquals(1, ManualCounterModule.shadowCounterModule(next = Binding.provider { 1 }).next())
+    }
+
     @Test
     fun noArgCopy_returnsADifferentInstance() {
         val module = ComposedModule(
@@ -97,6 +164,27 @@ class ModuleCopyTest {
         val original = module.nextAsync()
         val copy = module.copyComposedModule()
 
+        assertEquals(0, original)
+        assertEquals(1, copy.nextAsync())
+        assertEquals(1, copy.nextAsync())
+        assertEquals(0, module.nextAsync())
+    }
+
+    @Test
+    fun ancestorCopy_ofAGeneratedChild_hasItsOwnSuspendSingleton() = runTest {
+        var builds = 0
+        val module = ComposedModule(
+            greeting = Binding.value(Greeting("Hi")),
+            nextAsync = SuspendBinding.single { builds++ },
+            label = Binding.value("abc"),
+        )
+
+        val original = module.nextAsync()
+        // The receiver is an InaraComposedModule, not an InaraAsyncCounterModule: the copy is a whole
+        // ComposedModule.
+        val copy = module.copyAsyncCounterModule()
+
+        assertTrue(copy is ComposedModule)
         assertEquals(0, original)
         assertEquals(1, copy.nextAsync())
         assertEquals(1, copy.nextAsync())

@@ -58,7 +58,7 @@ class DIModuleToStringTest {
         assertTrue("\"    fun mult(s: List<String>, i: Int): Long => \" + multBinding +" in generated, generated)
         assertTrue("\"    suspend fun load(): Service => \" + loadBinding +" in generated, generated)
         // A default-body member falls back to the `[default]` marker when its binding is `null`,
-        // matching BindingImpls.Delegate/SuspendBindingImpls.SuspendDelegate's `[delegated to ...]`.
+        // matching the delegates' `[delegated to ...]`.
         assertTrue("\"    fun greeting(): String => \" + (greetingBinding ?: \"[default]\") +" in generated, generated)
     }
 

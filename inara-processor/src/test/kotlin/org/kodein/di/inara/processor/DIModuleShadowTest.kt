@@ -48,15 +48,15 @@ class DIModuleShadowTest {
 
         // Always a delegate to the receiver, never its stored binding.
         assertTrue(
-            "baseUrl: Binding<NetworkModule, Unit, String> = BindingImpls.Delegate(this@shadowNetworkModule::class) { this@shadowNetworkModule.baseUrl }" in generated,
+            "baseUrl: Binding<NetworkModule, Unit, String> = BindingImpls.ShadowDelegate(this@shadowNetworkModule::class) { this@shadowNetworkModule.baseUrl }" in generated,
             generated,
         )
         assertTrue(
-            "httpClient: Binding<NetworkModule, Unit, HttpClient> = BindingImpls.Delegate(this@shadowNetworkModule::class) { this@shadowNetworkModule.httpClient() }" in generated,
+            "httpClient: Binding<NetworkModule, Unit, HttpClient> = BindingImpls.ShadowDelegate(this@shadowNetworkModule::class) { this@shadowNetworkModule.httpClient() }" in generated,
             generated,
         )
         assertTrue(
-            "context: Binding<NetworkModule, Int, Context> = BindingImpls.Delegate(this@shadowNetworkModule::class) { this@shadowNetworkModule.context(it) }" in generated,
+            "context: Binding<NetworkModule, Int, Context> = BindingImpls.ShadowDelegate(this@shadowNetworkModule::class) { this@shadowNetworkModule.context(it) }" in generated,
             generated,
         )
         assertTrue("contextBinding = context" in generated, generated)
@@ -110,7 +110,7 @@ class DIModuleShadowTest {
     }
 
     @Test
-    fun suspendMember_shadowUsesSuspendDelegate() {
+    fun suspendMember_shadowUsesSuspendShadowDelegate() {
         val source = SourceFile.kotlin(
             "AsyncModule.kt",
             """
@@ -131,7 +131,7 @@ class DIModuleShadowTest {
         val generated = compilation.generatedSource("sample/shadow", "InaraAsyncModule.kt")
 
         assertTrue(
-            "load: SuspendBinding<AsyncModule, Unit, String> = SuspendBindingImpls.SuspendDelegate(this@shadowAsyncModule::class) { this@shadowAsyncModule.load() }" in generated,
+            "load: SuspendBinding<AsyncModule, Unit, String> = SuspendBindingImpls.SuspendShadowDelegate(this@shadowAsyncModule::class) { this@shadowAsyncModule.load() }" in generated,
             generated,
         )
     }
@@ -158,7 +158,7 @@ class DIModuleShadowTest {
         val generated = compilation.generatedSource("sample/shadow", "InaraMultiModule.kt")
 
         assertTrue(
-            "BindingImpls.Delegate(this@shadowMultiModule::class) { this@shadowMultiModule.join(left = it.left, right = it.right) }" in generated,
+            "BindingImpls.ShadowDelegate(this@shadowMultiModule::class) { this@shadowMultiModule.join(left = it.left, right = it.right) }" in generated,
             generated,
         )
     }

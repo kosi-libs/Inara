@@ -24,7 +24,8 @@ The name comes from lexical scoping: a name declared in the child hides the pare
 
 Calling `shadowMyModule()` without any argument returns the very same module.
 
-As with copies, a module can also call the shadow function of each of its `@DIModule` ancestors, which builds that ancestor (see xref:copy.adoc#named-after-the-module[Named after the module]).
+As with copies, a module can also call the shadow function of each of its `@DIModule` ancestors (see xref:copy.adoc#named-after-the-module[Named after the module]).
+Unlike a copy, it builds that ancestor, which delegates to the module every member you omit.
 
 NOTE: `appModule.shadowAppModule(/*...*/)` will be deprecated once companion extensions are stable in Kotlin (they are experimental in Kotlin 2.5).
 It will then be replaced by `AppModule.shadow(of = appModule, /*...*/)`, which is why a module member may not be named `of`.
@@ -55,6 +56,22 @@ An explicit `null` runs the interface's own body against the *child*, so it obse
 ----
 val child = parent.shadowMyModule(name = Binding.value("Jane"), greeting = null)
 child.greeting() // "Hello, Jane"
+----
+
+
+[#copying-a-shadow]
+== Copying a shadow
+
+A shadow is a module like any other, so it can be xref:copy.adoc[copied].
+The members it overrides are its own: the copy gets its own copy of their bindings, with their own state.
+The members it does not override belong to the module it shadows: the copy keeps reading them there, exactly like the shadow it was copied from.
+
+[source,kotlin]
+----
+val child = parent.shadowMyModule(name = Binding.value("Jane"))
+val copied = child.copyMyModule()
+
+copied.hello === parent.hello // true: `hello` still belongs to the parent
 ----
 
 

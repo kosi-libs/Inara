@@ -78,7 +78,8 @@ internal data class MemberModel(
  * [generatedClassName] is the parent's own `Inara<Parent>` implementation class. It is `public`
  * (behind `@InternalInaraGeneration`), so a `@DIModule(composed = true)` builder always reads each
  * inherited member's binding straight off it - whichever compilation the parent came from - falling
- * back to a `BindingImpls.Delegate` only for a hand-written parent.
+ * back to a `BindingImpls.ParentDelegate` for a parent that is not exactly an `Inara<Parent>`: a hand-written
+ * one, or a module extending the parent.
  *
  * [isRequired] is true when the module marks this supertype `@DIModule.Required`. [partClassName]
  * is the parent's `<Parent>Part` class when the parent is itself partial (see
@@ -130,6 +131,11 @@ internal class ParentModel(
  * by this version of Inara (see [hasCurrentGeneratedCode]): the generated code records their
  * [signature] and checks at startup that they are still the ones it was compiled against (see
  * `InaraSignatures`).
+ *
+ * [diModuleAncestors] is every `@DIModule` interface reachable through any supertype, `@DIModule` or
+ * plain, transitively - the module itself excluded: the `Inara<Module>` class implements the copy
+ * interface of each of them (see [copyInterfaceNameOf]), so that a copy function named after any of
+ * them builds a new module of the receiver's own type.
  */
 internal data class ModuleModel(
     val declaration: KSClassDeclaration,
@@ -148,6 +154,7 @@ internal data class ModuleModel(
     val partClassName: ClassName? = null,
     val partMembers: List<MemberModel> = emptyList(),
     val dependencies: List<ModuleDependency> = emptyList(),
+    val diModuleAncestors: List<ModuleModel> = emptyList(),
 ) {
     /** See [moduleSignature]. */
     val signature: String by lazy { moduleSignature(this) }
@@ -191,6 +198,25 @@ internal fun inaraName(baseName: String): String = "Inara$baseName"
 /** The name of the copy functions generated for a module named [moduleSimpleName]: `copy<Module>`.
  * Named after the module so that a module's copy is never ambiguous with a parent module's. */
 internal fun copyFunctionName(moduleSimpleName: String): String = "copy" + moduleSimpleName.replaceFirstChar(Char::uppercaseChar)
+
+/**
+ * The `Inara<Module>Copy` interface of the module whose flattened base name is [baseName] (see
+ * [generatedBaseName]), in [packageName]: its one function (see [copyMemberFunctionName]) builds a
+ * copy of the module it is called on. Implemented by the `Inara<Module>` class of the module and of
+ * every module extending it - which is what lets a `copy<Module>` function, an extension on the
+ * module interface, copy a module of any type extending it.
+ */
+internal fun copyInterfaceNameOf(packageName: String, baseName: String): ClassName = ClassName(packageName, "Inara${baseName}Copy")
+
+/**
+ * The function of the `Inara<Module>Copy` interface (see [copyInterfaceNameOf]) of the module whose
+ * flattened base name is [baseName], in [packageName]: `inaraCopy_<package>_<Module>`, the package's
+ * dots replaced with underscores. The `Inara<Module>` class of a module implements the function of
+ * every `@DIModule` ancestor, and two of them may share their simple name in different packages: their
+ * functions, which take the same number of `Binding` parameters, would otherwise clash.
+ */
+internal fun copyMemberFunctionName(packageName: String, baseName: String): String =
+    "inaraCopy_" + (if (packageName.isEmpty()) "" else packageName.replace('.', '_') + "_") + baseName
 
 /** The name of the shadow functions generated for a module named [moduleSimpleName]: `shadow<Module>`. */
 internal fun shadowFunctionName(moduleSimpleName: String): String = "shadow" + moduleSimpleName.replaceFirstChar(Char::uppercaseChar)
@@ -642,15 +668,16 @@ private fun parseModuleUncached(classDecl: KSClassDeclaration, logger: KSPLogger
     val parentModelByDecl: Map<KSClassDeclaration, ParentModel> =
         parentDecls.zip(parentModels).toMap()
 
-    // The composed builder and the parent-swapping copy read the generated code of the parents: one
-    // from a library must have been generated against the modules this one is compiled against.
-    if (isComposed) {
-        checkReadModulesUpToDate(
-            classDecl, parentModels, cache.resolver,
-            currentSignature = { parseModule(it, logger, cache)?.signature },
-            reportError = ::reportError,
-        )
-    }
+    // The generated class implements the copy interface of every @DIModule ancestor, and the composed
+    // builder and the parent-swapping copy read the generated code of the parents: an ancestor from a
+    // library must have been generated against the modules this one is compiled against.
+    val diModuleAncestorDecls = interfaceClosure(classDecl, closureCache).values
+        .filter { it.isDIModule() && it.qualifiedName?.asString() != classDecl.qualifiedName?.asString() }
+    checkReadModulesUpToDate(
+        classDecl, diModuleAncestorDecls.filter { it.containingFile == null }, cache.resolver,
+        currentSignature = { parseModule(it, logger, cache)?.signature },
+        reportError = ::reportError,
+    )
 
     /**
      * Validates [decl] (declared on [owner]) against every `@DIModule` member rule and, if it
@@ -902,6 +929,20 @@ private fun parseModuleUncached(classDecl: KSClassDeclaration, logger: KSPLogger
     checkCopyAndShadowNames(classDecl, closureCache, ::reportError)
     val sets = parseSets(classDecl, allMembers, cache, closureCache, ::reportError)
 
+    // A @DIModule parent was parsed above, and reported if it couldn't be; any other ancestor is reached
+    // through one, or through a plain supertype.
+    val diModuleAncestors = diModuleAncestorDecls.mapNotNull { ancestor ->
+        parseModule(ancestor, logger, cache).also { ancestorModel ->
+            if (ancestorModel == null) {
+                if (ancestor.containingFile == null) {
+                    reportError("The @DIModule ancestor '${ancestor.simpleName.asString()}' could not be read.", classDecl)
+                } else {
+                    hasError = true
+                }
+            }
+        }
+    }
+
     if (hasError) return null
 
     val isPartial = parentModels.any { it.isRequired }
@@ -942,6 +983,7 @@ private fun parseModuleUncached(classDecl: KSClassDeclaration, logger: KSPLogger
         partClassName = if (isPartial) partClassNameOf(classDecl.packageName.asString(), classDecl.generatedBaseName()) else null,
         partMembers = if (isPartial) allMembers.filter { parentByMemberName[it.name]?.isRequired != true } else emptyList(),
         dependencies = dependencies,
+        diModuleAncestors = diModuleAncestors,
     )
 }
 
@@ -1003,9 +1045,12 @@ private fun checkComposedProviders(
  * The module may not share its simple name with one of its `@DIModule` ancestors: both would
  * generate the same `copy<Module>` / `shadow<Module>` names, so a call on the module naming only
  * the ancestor's members would match the ancestor's function as well as its own. (Two *sibling*
- * ancestors sharing a name are fine: the module's own functions are not affected.) And no
+ * ancestors sharing a simple name are fine: the module's own functions are not affected.) And no
  * non-private member of the module, bound or not, may be named like one of those functions: Kotlin
  * always prefers a member over an extension, so the function would silently stop being called.
+ *
+ * The `Inara<Module>` class also implements the `inaraCopy_<package>_<Module>` function of each of
+ * those modules (see [copyMemberFunctionName]): no member may be named like one either.
  */
 private fun checkCopyAndShadowNames(
     classDecl: KSClassDeclaration,
@@ -1029,7 +1074,7 @@ private fun checkCopyAndShadowNames(
     val memberNames = superDeclarationClosure(classDecl).mapTo(HashSet()) { it.decl.simpleName.asString() }
     for (module in modules) {
         val moduleName = module.simpleName.asString()
-        for (functionName in listOf(copyFunctionName(moduleName), shadowFunctionName(moduleName))) {
+        for (functionName in listOf(copyFunctionName(moduleName), shadowFunctionName(moduleName), copyMemberFunctionName(module.packageName.asString(), module.generatedBaseName()))) {
             if (functionName in memberNames) {
                 reportError(
                     "A member named '$functionName' clashes with the '$functionName' function generated for '$moduleName'.",

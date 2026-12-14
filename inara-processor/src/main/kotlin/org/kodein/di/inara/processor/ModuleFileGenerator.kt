@@ -31,15 +31,19 @@ private val BINDING = ClassName("org.kodein.di.inara", "Binding")
 private val SUSPEND_BINDING = ClassName("org.kodein.di.inara", "SuspendBinding")
 private val BINDING_IMPLS = ClassName("org.kodein.di.inara", "BindingImpls")
 private val SUSPEND_BINDING_IMPLS = ClassName("org.kodein.di.inara", "SuspendBindingImpls")
-private val BINDING_IMPLS_DELEGATE = ClassName("org.kodein.di.inara", "BindingImpls").nestedClass("Delegate")
-private val SUSPEND_BINDING_IMPLS_DELEGATE = ClassName("org.kodein.di.inara", "SuspendBindingImpls").nestedClass("SuspendDelegate")
+private val BINDING_IMPLS_SHADOW_DELEGATE = BINDING_IMPLS.nestedClass("ShadowDelegate")
+private val SUSPEND_BINDING_IMPLS_SHADOW_DELEGATE = SUSPEND_BINDING_IMPLS.nestedClass("SuspendShadowDelegate")
+private val BINDING_IMPLS_PARENT_DELEGATE = BINDING_IMPLS.nestedClass("ParentDelegate")
+private val SUSPEND_BINDING_IMPLS_PARENT_DELEGATE = SUSPEND_BINDING_IMPLS.nestedClass("SuspendParentDelegate")
+private val BINDING_IMPLS_COPY = BINDING_IMPLS.nestedClass("Copy")
+private val SUSPEND_BINDING_IMPLS_COPY = SUSPEND_BINDING_IMPLS.nestedClass("Copy")
 private val INTERNAL_INARA_GENERATION = ClassName("org.kodein.di.inara", "InternalInaraGeneration")
 private val INARA_SETS = ClassName("org.kodein.di.inara", "InaraSets")
 private val INARA_GENERATED = ClassName("org.kodein.di.inara", "InaraGenerated")
 private val INARA_SIGNATURES = ClassName("org.kodein.di.inara", "InaraSignatures")
 
 /** `@file:OptIn(InternalInaraGeneration::class)` - added to every generated file so its `Inara<Module>`
- * class, and every `BindingImpls.Delegate` it builds, need no further opt-in. */
+ * class, and every delegate it builds, need no further opt-in. */
 private val FILE_OPT_IN_INTERNAL_INARA_GENERATION: AnnotationSpec = AnnotationSpec.builder(ClassName("kotlin", "OptIn"))
     .addMember("%T::class", INTERNAL_INARA_GENERATION)
     .useSiteTarget(AnnotationSpec.UseSiteTarget.FILE)
@@ -141,7 +145,7 @@ private fun memberSignature(member: MemberModel): String {
  * one line per member in [members], each showing [memberSignature] followed by `=> ` and the
  * current `toString()` of the binding backing it - `[default]` when a default-body member's binding
  * is `null` (its interface's own default body runs instead), matching the `[delegated to ...]` marker
- * `BindingImpls.Delegate`/`SuspendBindingImpls.SuspendDelegate` already use for "no real binding
+ * delegates (`BindingImpls.ShadowDelegate`, `BindingImpls.ParentDelegate`, ...) already use for "no real binding
  * here". [builderName] (the module interface's own simple name) is used as the header, not the
  * generated class name.
  */
@@ -205,23 +209,28 @@ private fun bindingTypeOf(
 }
 
 /**
- * `BindingImpls.Delegate(<receiver>::class) { <receiver>.<member>(…) }`
- * (`SuspendBindingImpls.SuspendDelegate` for a `suspend` member): a binding that reads [member]'s
- * *current* value off [receiver] on every `get`. The fallback for when a real stored binding can't
- * be reached - a hand-written `<Module>` implementation, or an inherited member with 2+ parameters
- * (see [parentBindingCode]) - and, deliberately even for the generated implementation, the default
- * of every shadow function's parameter (see [buildMemberShadowFunction]). [receiver]'s own runtime class is passed through so the delegate's
- * `toString()` can name it (`[delegated to ManualModule]`) - always a hand-written implementation or
- * such an inherited member, since the generated implementation itself is read straight off its
- * `<member>Binding` property instead of ever reaching this fallback.
+ * A binding that reads [member]'s *current* value off [receiver] on every `get`:
+ * - `BindingImpls.ShadowDelegate(<receiver>::class) { <receiver>.<member>(…) }` without [parentName] -
+ *   the default of every shadow function's parameter (see [buildMemberShadowFunction]), deliberately
+ *   even for the generated implementation; a copy of the shadow keeps reading [receiver].
+ * - `BindingImpls.ParentDelegate(<receiver>::class, "<Parent>") { <receiver>.<member>(…) }` with the
+ *   [parentName] of the parent [receiver] is - for a parent that is not the generated implementation of
+ *   its own module, whose binding cannot be shared (see [parentBindingCode]); it cannot be copied.
+ *
+ * `SuspendBindingImpls.SuspendShadowDelegate` / `SuspendParentDelegate` for a `suspend` member.
+ * [receiver]'s own runtime class is passed through so the delegate's `toString()` can name it
+ * (`[delegated to ManualModule]`).
  *
  * A named argument assigns straight into a vararg parameter, no spread operator needed (using one
  * is flagged as redundant) - so a lone vararg parameter, and every parameter of a multi-parameter
  * member (vararg or not, matching each field's name on the generated arguments data class), is
  * passed named. A lone non-vararg parameter stays positional.
  */
-private fun delegateBindingCode(member: MemberModel, receiver: CodeBlock): CodeBlock {
-    val delegateClass = if (member.isSuspend) SUSPEND_BINDING_IMPLS_DELEGATE else BINDING_IMPLS_DELEGATE
+private fun delegateBindingCode(member: MemberModel, receiver: CodeBlock, parentName: String? = null): CodeBlock {
+    val delegateClass = when {
+        parentName == null -> if (member.isSuspend) SUSPEND_BINDING_IMPLS_SHADOW_DELEGATE else BINDING_IMPLS_SHADOW_DELEGATE
+        else -> if (member.isSuspend) SUSPEND_BINDING_IMPLS_PARENT_DELEGATE else BINDING_IMPLS_PARENT_DELEGATE
+    }
     val accessCode = when {
         !member.isFunction -> CodeBlock.of("%L.%N", receiver, member.name)
         member.parameters.isEmpty() -> CodeBlock.of("%L.%N()", receiver, member.name)
@@ -235,7 +244,11 @@ private fun delegateBindingCode(member: MemberModel, receiver: CodeBlock): CodeB
             member.parameters.map { p -> CodeBlock.of("%N = it.%N", p.name, p.name) }.joinToCode(", "),
         )
     }
-    return CodeBlock.of("%T(%L::class) { %L }", delegateClass, receiver, accessCode)
+    return if (parentName == null) {
+        CodeBlock.of("%T(%L::class) { %L }", delegateClass, receiver, accessCode)
+    } else {
+        CodeBlock.of("%T(%L::class, %S) { %L }", delegateClass, receiver, parentName, accessCode)
+    }
 }
 
 /**
@@ -246,93 +259,48 @@ private fun delegateBindingCode(member: MemberModel, receiver: CodeBlock): CodeB
 private fun copiedBindingCode(member: MemberModel, bindingCode: CodeBlock): CodeBlock =
     CodeBlock.of("%T.copyOf(%L)", if (member.isSuspend) SUSPEND_BINDING_IMPLS else BINDING_IMPLS, bindingCode)
 
-/**
- * The binding for [member] read off a copy function's receiver: a copy (see [copiedBindingCode]) of
- * `<receiver>.<member>Binding` when the receiver is the [generatedClass] implementation, otherwise a
- * current-value delegate (see [delegateBindingCode]) - a hand-written receiver's state is not ours
- * to copy. [receiver] is always the copy function's labeled receiver (`this@copy<Module>`) - the
- * receiver's own generated class, so its `<member>Binding` is exactly the right type even for a
- * multi-parameter member.
- */
-private fun storedBindingOrDelegateCode(
-    member: MemberModel,
-    receiver: CodeBlock,
-    generatedClass: ClassName,
-): CodeBlock = CodeBlock.of(
-    "if (%L is %T) %L else %L",
-    receiver, generatedClass,
-    copiedBindingCode(member, CodeBlock.of("%L.%N", receiver, "${member.name}Binding")),
-    delegateBindingCode(member, receiver),
-)
+/** `BindingImpls.Copy` (`SuspendBindingImpls.Copy` for a `suspend` member): "a copy of the binding
+ * the module holds for this member", the default of every copy function parameter. */
+private fun copyMarkerCode(member: MemberModel): CodeBlock =
+    CodeBlock.of("%T", if (member.isSuspend) SUSPEND_BINDING_IMPLS_COPY else BINDING_IMPLS_COPY)
+
+/** The function of the copy interface of [model] (see [copyMemberFunctionName]). */
+private fun copyMemberFunctionNameOf(model: ModuleModel): String =
+    copyMemberFunctionName(model.moduleClassName.packageName, model.generatedBaseName)
+
+/** The copy interface (see [copyInterfaceNameOf]) of [model]. */
+private fun copyInterfaceOf(model: ModuleModel): ClassName =
+    copyInterfaceNameOf(model.moduleClassName.packageName, model.generatedBaseName)
+
+/** `(this as? Inara<Module>Copy ?: BindingImpls.notCopyable(this, "<Module>"))`: the receiver of a copy
+ * function, as the copy interface of [model] - a module that was not generated by Inara has no
+ * bindings to copy, and is reported rather than silently read through delegates. */
+private fun copyableReceiverCode(model: ModuleModel): CodeBlock =
+    CodeBlock.of("(this as? %T ?: %T.notCopyable(this, %S))", copyInterfaceOf(model), BINDING_IMPLS, model.simpleName)
 
 /**
- * The binding for an inherited [member] sourced from its parent instance [parentParam]: the
- * `<member>Binding` property read off [parentGeneratedClass] when the instance is that
- * implementation, otherwise a delegate that forwards to `parentParam.<member>(...)`. A member with
- * 2+ parameters needs no special case: its arguments class is the one of the module introducing it
- * (see [MemberModel.argsClassName]), shared by the parent and the child alike.
+ * The binding for an inherited [member] sourced from the instance [parentParam] of its [parent]: the
+ * `<member>Binding` property read off the parent's generated implementation when the instance is
+ * exactly that, otherwise a `ParentDelegate` that forwards to `parentParam.<member>(...)` (see
+ * [delegateBindingCode]) - a hand-written parent, or a module extending the parent, whose bindings
+ * are typed on another module. A member with 2+ parameters needs no special case: its arguments class
+ * is the one of the module introducing it (see [MemberModel.argsClassName]), shared by the parent and
+ * the child alike.
  *
  * With [copied], the binding read off the parent is a copy (see [copiedBindingCode]) - the
  * parent-swapping `copy<Module>` gives the new module its own state - rather than shared with the parent as
- * in the composed builder. The delegate fallback is never copied: it holds no state of its own.
+ * in the composed builder. A `ParentDelegate` cannot be copied: such a parent makes the copy throw.
  */
 private fun parentBindingCode(
     member: MemberModel,
     parentParam: String,
-    parentGeneratedClass: ClassName,
+    parent: ParentModel,
     copied: Boolean = false,
 ): CodeBlock {
-    val delegate = delegateBindingCode(member, CodeBlock.of("%N", parentParam))
+    val delegate = delegateBindingCode(member, CodeBlock.of("%N", parentParam), parent.moduleClassName.simpleName)
     val stored = CodeBlock.of("%N.%N", parentParam, "${member.name}Binding")
-    return CodeBlock.of(
-        "if (%N is %T) %L else %L",
-        parentParam, parentGeneratedClass, if (copied) copiedBindingCode(member, stored) else stored, delegate,
-    )
-}
-
-/**
- * The default value of an inherited [member]'s parameter on the parent-swapping `copy<Module>(...)`
- * overload: three cases, since that overload defaults each parent parameter to the receiver itself
- * (to `null` for a partial parent's `Part`). [receiver] is the labeled receiver of that overload
- * (`this@copy<Module>`).
- *
- * - the parent *was* swapped (`<parentParam> !== <receiver>`, or a non-`null` `Part`) - take a copy
- *   of the binding from the new parent instance ([parentBindingCode]) or `Part` ([partBindingCode]);
- * - it wasn't, and the receiver is the generated implementation - carry a copy of
- *   `<receiver>.<member>Binding` across, exactly like the member-override `copy<Module>`;
- * - it wasn't, and the receiver is hand-written - a current-value delegate over the receiver.
- */
-private fun parentSwapInheritedCode(
-    member: MemberModel,
-    parent: ParentModel,
-    selfGeneratedClass: ClassName,
-    receiver: CodeBlock,
-): CodeBlock {
-    val bindingPropertyName = "${member.name}Binding"
-    val swapped = if (parent.partClassName != null) {
-        CodeBlock.of(
-            "%N != null -> %L\n",
-            parent.paramName, partBindingCode(member, CodeBlock.of("%N", parent.paramName), parent, copied = true),
-        )
-    } else {
-        CodeBlock.of(
-            "%N !== %L -> %L\n",
-            parent.paramName, receiver,
-            parentBindingCode(member, parent.paramName, parent.generatedClassName, copied = true),
-        )
-    }
-    return CodeBlock.builder()
-        .add("when {\n")
-        .indent()
-        .add(swapped)
-        .add(
-            "%L is %T -> %L\n",
-            receiver, selfGeneratedClass, copiedBindingCode(member, CodeBlock.of("%L.%N", receiver, bindingPropertyName)),
-        )
-        .add("else -> %L\n", delegateBindingCode(member, receiver))
-        .unindent()
-        .add("}")
-        .build()
+    val binding = CodeBlock.of("if (%N is %T) %L else %L", parentParam, parent.generatedClassName, stored, delegate)
+    return if (copied) copiedBindingCode(member, binding) else binding
 }
 
 /**
@@ -351,7 +319,7 @@ private fun parentSwapInheritedCode(
  * `Inara<Module>`, reading each inherited member's binding straight off the parent instance
  * (`Binding<M, A, T>` is contravariant in `M`, so a `Binding<Parent, …>` fits a `Binding<Child, …>`
  * slot). A parent that isn't the generated implementation - a hand-written one - falls back to a
- * `BindingImpls.Delegate` over the instance (see [parentBindingCode]). A partial parent is taken as
+ * `BindingImpls.ParentDelegate` over the instance (see [parentBindingCode]). A partial parent is taken as
  * its `<Parent>Part` instead, whose bindings are copied rather than shared (see [partBindingCode]).
  *
  * A member with a default implementation (see [MemberModel.hasDefaultImplementation]) gets a
@@ -402,7 +370,11 @@ internal fun generateModuleFile(model: ModuleModel): FileSpec {
     val classSpec = typeSpec.toBuilder()
         .addAnnotation(inaraGeneratedAnnotation(model))
         .apply { if (checkFunction != null) addInitializerBlock(CodeBlock.of("%N()\n", checkFunction)) }
+        .addSuperinterface(copyInterfaceOf(model))
+        .addFunction(buildOwnCopyImplementation(model, generatedClassName))
+        .apply { for (ancestor in model.diModuleAncestors) addFunction(buildAncestorCopyImplementation(model, ancestor)) }
         .build()
+    fileBuilder.addType(buildCopyInterface(model, originatingFiles))
     fileBuilder.addType(classSpec).addFunction(builderFun)
     fileBuilder.addProperty(buildSignatureProperty(model))
     buildSignatureCheck(model)?.let { (flag, function) -> fileBuilder.addProperty(flag).addFunction(function) }
@@ -485,8 +457,9 @@ private fun buildArgsContainerType(argsClassName: ClassName, visibility: Visibil
  * The class mirrors the module interface's own [visibility] (`internal` interface -> `internal`
  * class, so it can't expose a less-visible supertype) and is marked `@InternalInaraGeneration`: a
  * `@RequiresOptIn` signal that it exists only to support generated code - a composed child's
- * generated file, and this file's own copy functions, read its `<member>Binding` properties
- * off a smart-cast instance. Every builder / copy function is still typed on the module interface.
+ * generated file reads its `<member>Binding` properties off a smart-cast instance, and the copy
+ * functions call its `inaraCopy_<package>_<Module>` functions (see [buildCopyInterface]). Every builder
+ * / copy function is still typed on the module interface.
  */
 private fun buildModuleType(
     generatedClassName: String,
@@ -635,7 +608,7 @@ private fun buildModuleType(
  * defaults to `null`). It constructs the same `Inara<Module>` as the full builder - each inherited
  * member's binding pulled off its parent instance via [parentBindingCode] (contravariant
  * `Binding<in M>` lets a `Binding<Parent, …>` fill a `Binding<Child, …>` slot; a hand-written parent
- * falls back to a `BindingImpls.Delegate`), or copied out of its parent's `Part` via
+ * falls back to a `BindingImpls.ParentDelegate`), or copied out of its parent's `Part` via
  * [partBindingCode].
  */
 private fun buildComposedBuilderFunction(
@@ -676,7 +649,7 @@ private fun buildComposedBuilderFunction(
                     if (parent.partClassName != null) {
                         partBindingCode(member, CodeBlock.of("%N", parent.paramName), parent, copied = false)
                     } else {
-                        parentBindingCode(member, parent.paramName, parent.generatedClassName)
+                        parentBindingCode(member, parent.paramName, parent)
                     }
                 }
                 addStatement("%N = %L,", "${member.name}Binding", valueCode)
@@ -695,110 +668,180 @@ private val SUPPRESS = ClassName("kotlin", "Suppress")
 private fun receiverOf(functionName: String): CodeBlock = CodeBlock.of("this@%L", functionName)
 
 /**
+ * The members of [model] in the order the parameters of its `inaraCopy<Module>` function (see
+ * [buildCopyInterface]) take them: sorted by name, since a module read from a library lists its members
+ * in another order than its source did - and the generated class of a module extending it must
+ * override that function with the exact parameter list the library's own generated code declares.
+ */
+private fun copyParametersOf(model: ModuleModel): List<MemberModel> = model.allMembers.sortedBy { it.name }
+
+/**
+ * The `Inara<Module>Copy` interface of [model] (see [copyInterfaceNameOf]): one abstract
+ * `inaraCopy<Module>` function taking a binding per member, typed on the module, which builds a copy of
+ * the module it is called on. It extends the copy interface of every closest `@DIModule` ancestor, so
+ * the `Inara<Module>` class of a module implements the copy function of each of its ancestors (see
+ * [buildAncestorCopyImplementation]).
+ */
+private fun buildCopyInterface(model: ModuleModel, originatingFiles: List<KSFile>): TypeSpec {
+    val ancestors = model.diModuleAncestors
+    val closest = ancestors.filter { a ->
+        ancestors.none { b -> b !== a && b.diModuleAncestors.any { it.moduleClassName == a.moduleClassName } }
+    }
+    val builder = TypeSpec.interfaceBuilder(copyInterfaceOf(model))
+        .apply { if (model.visibility == Visibility.INTERNAL) addModifiers(KModifier.INTERNAL) }
+        .addAnnotation(INTERNAL_INARA_GENERATION)
+        .addKdoc("Implemented by the generated class of [%T] and of every module extending it: builds a copy of the module it is called on.\n", model.moduleClassName)
+    for (ancestor in closest) builder.addSuperinterface(copyInterfaceOf(ancestor))
+    for (file in originatingFiles) builder.addOriginatingKSFile(file)
+    val function = FunSpec.builder(copyMemberFunctionNameOf(model))
+        .addModifiers(KModifier.ABSTRACT)
+        .returns(model.moduleClassName)
+    for (member in copyParametersOf(model)) {
+        function.addParameter(member.name, bindingTypeOf(model.moduleClassName, member))
+    }
+    return builder.addFunction(function.build()).build()
+}
+
+/**
+ * The `Inara<Module>` class's own `inaraCopy<Module>` (see [buildCopyInterface]): a new `Inara<Module>`
+ * holding, for each member, the binding given for it - or a copy of the one this module holds, when
+ * given `Copy` (see `BindingImpls.copyOr`). A copy never shares state: a `single` or `multiplex` starts
+ * unbuilt in the new module.
+ */
+private fun buildOwnCopyImplementation(model: ModuleModel, generatedClassName: String): FunSpec {
+    val function = FunSpec.builder(copyMemberFunctionNameOf(model))
+        .addModifiers(KModifier.OVERRIDE)
+        .returns(model.moduleClassName)
+    for (member in copyParametersOf(model)) {
+        function.addParameter(member.name, bindingTypeOf(model.moduleClassName, member))
+    }
+    val call = CodeBlock.builder().add("return %N(\n", generatedClassName).indent()
+    for (member in model.allMembers) {
+        call.addStatement(
+            "%N = %T.copyOr(%N, this.%N),",
+            "${member.name}Binding", if (member.isSuspend) SUSPEND_BINDING_IMPLS else BINDING_IMPLS, member.name, "${member.name}Binding",
+        )
+    }
+    call.unindent().add(")\n")
+    return function.addCode(call.build()).build()
+}
+
+/**
+ * Whether a binding given for [ancestorMember] - typed on its `@DIModule` ancestor - fits the slot of
+ * [member], the same member as [model] sees it, typed on [model]. `Binding` is contravariant in its
+ * module, so it does unless [model] redeclares the member: with a narrower type, through a plain
+ * supertype that gives it its own arguments class, without the default body that a `null` stands for,
+ * or in a way Inara does not bind at all.
+ */
+private fun fitsSlotOf(ancestorMember: MemberModel, member: MemberModel?): Boolean =
+    member != null &&
+        member.isSuspend == ancestorMember.isSuspend &&
+        argsTypeNameOf(member) == argsTypeNameOf(ancestorMember) &&
+        member.returnType.toTypeName() == ancestorMember.returnType.toTypeName() &&
+        (member.hasDefaultImplementation || !ancestorMember.hasDefaultImplementation)
+
+/**
+ * The `Inara<Module>` class's `inaraCopy<Ancestor>`, for one of [model]'s `@DIModule` [ancestor]s: what
+ * `copy<Ancestor>(...)` calls on a module of type [model]. It builds a copy of the whole module - a new
+ * `Inara<Module>`, the only module [model]'s bindings can run in - through its own `inaraCopy<Module>`,
+ * passing each binding given for one of the ancestor's members, and `Copy` for every other member.
+ *
+ * A member [model] redeclares in a way the ancestor's parameter does not fit (see [fitsSlotOf]) can only
+ * be copied there: anything but `Copy` is rejected at runtime (see `BindingImpls.requireCopy`).
+ */
+private fun buildAncestorCopyImplementation(model: ModuleModel, ancestor: ModuleModel): FunSpec {
+    val function = FunSpec.builder(copyMemberFunctionNameOf(ancestor))
+        .addModifiers(KModifier.OVERRIDE)
+        .returns(ancestor.moduleClassName)
+    val membersByName = model.allMembers.associateBy { it.name }
+    val fitting = HashSet<String>()
+    for (ancestorMember in copyParametersOf(ancestor)) {
+        function.addParameter(ancestorMember.name, bindingTypeOf(ancestor.moduleClassName, ancestorMember))
+        if (fitsSlotOf(ancestorMember, membersByName[ancestorMember.name])) {
+            fitting += ancestorMember.name
+        } else {
+            function.addStatement(
+                "%T.requireCopy(%N, %S, %S, %S, %S)",
+                BINDING_IMPLS, ancestorMember.name, ancestorMember.name,
+                copyFunctionName(ancestor.simpleName), model.simpleName, copyFunctionName(model.simpleName),
+            )
+        }
+    }
+    val call = CodeBlock.builder().add("return %N(\n", copyMemberFunctionNameOf(model)).indent()
+    for (member in model.allMembers) {
+        if (member.name in fitting) {
+            call.addStatement("%N = %N,", member.name, member.name)
+        } else {
+            call.addStatement("%N = %L,", member.name, copyMarkerCode(member))
+        }
+    }
+    call.unindent().add(")\n")
+    return function.addCode(call.build()).build()
+}
+
+/** `.inaraCopy<Module>(a = …, b = …)` on the copyable receiver (see [copyableReceiverCode]), one
+ * argument per member of [model], given by [argument]. */
+private fun copyCallCode(model: ModuleModel, argument: (MemberModel) -> CodeBlock): CodeBlock {
+    val call = CodeBlock.builder()
+        .add("return %L.%N(\n", copyableReceiverCode(model), copyMemberFunctionNameOf(model))
+        .indent()
+    for (member in model.allMembers) {
+        call.addStatement("%N = %L,", member.name, argument(member))
+    }
+    return call.unindent().add(")\n").build()
+}
+
+/**
  * Emits every copy function for [model], all named `copy<Module>` (see [copyFunctionName]): a
  * name shared by every module's copy functions would make a call on a child module naming only
- * inherited members match a parent's copy as well as the child's own. They are:
- * - a no-argument overload that builds a fresh `Inara<Module>` holding a copy of every binding, with
- *   the same defaults as the member-override overload. Always emitted - it is also what keeps a bare
+ * inherited members match a parent's copy as well as the child's own.
+ *
+ * Each calls the receiver's `inaraCopy<Module>` (see [buildCopyInterface]), which the generated class
+ * of the module and of every module extending it implements - so the copy is a new module of the
+ * receiver's own type, with its own state. A receiver that was not generated by Inara is reported (see
+ * [copyableReceiverCode]): it has no bindings to copy. They are:
+ * - a no-argument overload, copying every binding. Always emitted - it is also what keeps a bare
  *   `copy<Module>()` call from being ambiguous between the overloads.
- *   (A copy never shares state: every binding it holds is a copy, see [copiedBindingCode].)
- * - an overload taking one `Binding`/`SuspendBinding` per member in [ModuleModel.allMembers],
- *   building the `Inara<Module>` class. Only emitted when there is at least one member - with
- *   none, it would take no parameters and collide with the no-arg overload. See
- *   [buildMemberOverrideCopyFunction] and [storedBindingOrDelegateCode] for how each parameter
- *   defaults to the binding the receiver currently holds for that member.
+ * - an overload taking one `Binding`/`SuspendBinding` per member in [ModuleModel.allMembers], each
+ *   defaulting to `Copy`: "a copy of the binding the receiver holds". A default-body member's
+ *   parameter is nullable, so that a caller can pass an explicit `null` to force it back to the
+ *   interface's own body. Only emitted when there is at least one member - with none, it would take no
+ *   parameters and collide with the no-arg overload.
  * - if [ModuleModel.isComposed], an extra overload taking one already-built module instance per
- *   `@DIModule` parent (each defaulting to the receiver itself), also building `Inara<Module>` -
- *   lets a caller swap out a whole parent module at once instead of rebinding its members
- *   individually. See [buildModuleOverrideCopyFunction].
+ *   `@DIModule` parent (each defaulting to the receiver itself) - lets a caller swap out a whole parent
+ *   module at once instead of rebinding its members individually. See [buildModuleOverrideCopyFunction].
  */
 internal fun buildCopyFunctions(model: ModuleModel): List<FunSpec> {
     val name = copyFunctionName(model.simpleName)
     val moduleClassName = model.moduleClassName
-    val generatedClassName = inaraName(model.generatedBaseName)
-    val selfGeneratedClass = ClassName(moduleClassName.packageName, generatedClassName)
 
     val noArgCopy = FunSpec.builder(name)
         .receiver(moduleClassName)
         .returns(moduleClassName)
         .apply { if (model.visibility == Visibility.INTERNAL) addModifiers(KModifier.INTERNAL) }
-        .addCode(
-            CodeBlock.builder()
-                .add("return %N(\n", generatedClassName)
-                .indent()
-                .apply {
-                    for (member in model.allMembers) {
-                        addStatement(
-                            "%N = %L,", "${member.name}Binding",
-                            storedBindingOrDelegateCode(member, receiverOf(name), selfGeneratedClass),
-                        )
-                    }
-                }
-                .unindent()
-                .add(")\n")
-                .build()
-        )
+        .addCode(copyCallCode(model, ::copyMarkerCode))
         .build()
 
     val copyFunctions = mutableListOf(noArgCopy)
 
     if (model.allMembers.isNotEmpty()) {
-        copyFunctions += buildMemberOverrideCopyFunction(moduleClassName, generatedClassName, selfGeneratedClass, model.allMembers, model.visibility, name)
+        val memberOverride = FunSpec.builder(name)
+            .receiver(moduleClassName)
+            .returns(moduleClassName)
+            .apply { if (model.visibility == Visibility.INTERNAL) addModifiers(KModifier.INTERNAL) }
+        for (member in model.allMembers) {
+            memberOverride.addParameter(
+                ParameterSpec.builder(member.name, bindingTypeOf(moduleClassName, member)).defaultValue(copyMarkerCode(member)).build()
+            )
+        }
+        copyFunctions += memberOverride.addCode(copyCallCode(model) { CodeBlock.of("%N", it.name) }).build()
     }
 
     if (model.isComposed) {
-        copyFunctions += buildModuleOverrideCopyFunction(model, generatedClassName, selfGeneratedClass, name)
+        copyFunctions += buildModuleOverrideCopyFunction(model, name)
     }
 
     return copyFunctions
-}
-
-/**
- * The copy overload that lets any individual member's binding be overridden, named [name].
- *
- * Every parameter defaults to a copy of the binding the receiver currently holds for that member
- * (see [storedBindingOrDelegateCode]): a copy of `<receiver>.<member>Binding` when the receiver is the
- * generated implementation, a current-value `BindingImpls.Delegate` otherwise. Omitting a parameter
- * therefore keeps that member's recipe but not its state - a `single`/`multiplex` starts unbuilt in
- * the new module - and a default-body member's `null` stays `null` (its body then re-runs against
- * the *new* module, still observing any sibling overridden in the same call). A default-body member
- * keeps its nullable parameter so a caller can still pass an explicit `null` to force it back to the
- * interface's own body.
- */
-private fun buildMemberOverrideCopyFunction(
-    moduleClassName: ClassName,
-    generatedClassName: String,
-    selfGeneratedClass: ClassName,
-    members: List<MemberModel>,
-    visibility: Visibility,
-    name: String,
-): FunSpec {
-    val funBuilder = FunSpec.builder(name)
-        .receiver(moduleClassName)
-        .returns(moduleClassName)
-    if (visibility == Visibility.INTERNAL) {
-        funBuilder.addModifiers(KModifier.INTERNAL)
-    }
-
-    for (member in members) {
-        val paramBuilder = ParameterSpec.builder(member.name, bindingTypeOf(moduleClassName, member))
-        paramBuilder.defaultValue(storedBindingOrDelegateCode(member, receiverOf(name), selfGeneratedClass))
-        funBuilder.addParameter(paramBuilder.build())
-    }
-
-    val callCode = CodeBlock.builder()
-        .add("return %N(\n", generatedClassName)
-        .indent()
-        .apply {
-            for (member in members) {
-                addStatement("%N = %N,", "${member.name}Binding", member.name)
-            }
-        }
-        .unindent()
-        .add(")\n")
-        .build()
-
-    return funBuilder.addCode(callCode).build()
 }
 
 /**
@@ -950,22 +993,14 @@ internal fun buildSetFunctions(model: ModuleModel): List<FunSpec> = model.sets.f
 }
 
 /**
- * The copy overload that lets a whole `@DIModule` parent be swapped out at once, named [name]: one parameter per parent, each defaulting to the receiver itself, building the same
- * `Inara<Module>` as every other builder/copy.
+ * The copy overload that lets a whole `@DIModule` parent be swapped out at once, named [name]: one
+ * parameter per parent, each defaulting to the receiver itself (to `null` for a partial parent's
+ * `Part`), calling the receiver's `inaraCopy<Module>` like every other copy function.
  *
- * An inherited member's binding comes from its (possibly swapped) parent - see
- * [parentSwapInheritedCode], which carries the receiver's own binding straight across when that
- * parent wasn't swapped. An own / plain-supertype member's comes from the receiver, exactly as in
- * [buildMemberOverrideCopyFunction].
+ * An inherited member of a swapped parent gets a copy of the binding read off the new parent instance
+ * (see [parentBindingCode]) or `Part` (see [partBindingCode]); every other member gets `Copy`.
  */
-private fun buildModuleOverrideCopyFunction(
-    model: ModuleModel,
-    generatedClassName: String,
-    selfGeneratedClass: ClassName,
-    name: String,
-): FunSpec {
-    val ownMemberNames = model.ownMembers.mapTo(mutableSetOf()) { it.name }
-
+private fun buildModuleOverrideCopyFunction(model: ModuleModel, name: String): FunSpec {
     val funBuilder = FunSpec.builder(name)
         .receiver(model.moduleClassName)
         .returns(model.moduleClassName)
@@ -985,23 +1020,21 @@ private fun buildModuleOverrideCopyFunction(
     // Before reading the parents' generated code, which may be out of date.
     signatureCheckFunctionOf(model)?.let { funBuilder.addStatement("%N()", it) }
 
-    val callCode = CodeBlock.builder()
-        .add("return %N(\n", generatedClassName)
-        .indent()
-        .apply {
-            for (member in model.allMembers) {
-                val valueCode = if (member.name in ownMemberNames) {
-                    storedBindingOrDelegateCode(member, receiverOf(name), selfGeneratedClass)
-                } else {
-                    val parent = model.parentByMemberName.getValue(member.name)
-                    parentSwapInheritedCode(member, parent, selfGeneratedClass, receiverOf(name))
-                }
-                addStatement("%N = %L,", "${member.name}Binding", valueCode)
-            }
+    val receiver = receiverOf(name)
+    val callCode = copyCallCode(model) { member ->
+        val parent = model.parentByMemberName[member.name]
+        when {
+            parent == null -> copyMarkerCode(member)
+            parent.partClassName != null -> CodeBlock.of(
+                "if (%N != null) %L else %L",
+                parent.paramName, partBindingCode(member, CodeBlock.of("%N", parent.paramName), parent, copied = true), copyMarkerCode(member),
+            )
+            else -> CodeBlock.of(
+                "if (%N !== %L) %L else %L",
+                parent.paramName, receiver, parentBindingCode(member, parent.paramName, parent, copied = true), copyMarkerCode(member),
+            )
         }
-        .unindent()
-        .add(")\n")
-        .build()
+    }
 
     return funBuilder.addCode(callCode).build()
 }
@@ -1034,7 +1067,7 @@ private fun partBindingCode(
     val fromSource = if (source.partClassName != null) {
         partBindingCode(member, CodeBlock.of("%N", local), source, copied, depth + 1)
     } else {
-        parentBindingCode(member, local, source.generatedClassName, copied)
+        parentBindingCode(member, local, source, copied)
     }
     // Built by the flattened constructor: the Part holds the binding itself, nullable only because
     // the from-parents constructor leaves it unset.

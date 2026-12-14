@@ -93,7 +93,7 @@ class DIModulePartialTest {
         )
         // The provider is read from the parent providing it, never from a partial parent requiring it.
         assertTrue(
-            "dataSourceBinding = if (jdbcModule is InaraJdbcModule) jdbcModule.dataSourceBinding else BindingImpls.Delegate(jdbcModule::class) { jdbcModule.dataSource }," in generated,
+            "dataSourceBinding = if (jdbcModule is InaraJdbcModule) jdbcModule.dataSourceBinding else BindingImpls.ParentDelegate(jdbcModule::class, \"JdbcModule\") { jdbcModule.dataSource }," in generated,
             generated,
         )
         assertTrue("flywayBinding = BindingImpls.copyOf(flywayModule.flywayBinding)," in generated, generated)
@@ -107,7 +107,7 @@ class DIModulePartialTest {
             "public fun AppModule.copyAppModule(\n  jdbcModule: JdbcModule = this,\n  flywayModule: FlywayModulePart? = null,\n  exposedModule: ExposedModulePart? = null,\n): AppModule" in generated,
             generated,
         )
-        assertTrue("flywayModule != null -> BindingImpls.copyOf(flywayModule.flywayBinding)" in generated, generated)
+        assertTrue("flyway = if (flywayModule != null) BindingImpls.copyOf(flywayModule.flywayBinding) else BindingImpls.Copy," in generated, generated)
     }
 
     @Test
@@ -230,7 +230,7 @@ class DIModulePartialTest {
 
         val app = compilation.generatedSource("sample/partial", "InaraApp.kt")
         assertTrue(
-            "poolBinding = persistenceModule.poolModule.let { parent0 -> if (parent0 != null) if (parent0 is InaraPoolModule) parent0.poolBinding else BindingImpls.Delegate(parent0::class) { parent0.pool } else BindingImpls.copyOf(persistenceModule.poolBinding!!) }," in app,
+            "poolBinding = persistenceModule.poolModule.let { parent0 -> if (parent0 != null) if (parent0 is InaraPoolModule) parent0.poolBinding else BindingImpls.ParentDelegate(parent0::class, \"PoolModule\") { parent0.pool } else BindingImpls.copyOf(persistenceModule.poolBinding!!) }," in app,
             app,
         )
     }

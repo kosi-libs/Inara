@@ -12,6 +12,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 private class SuspendTestModule(val name: String = "module")
@@ -76,10 +77,17 @@ class SuspendBindingsTest {
 
     @OptIn(InternalInaraGeneration::class)
     @Test
+    fun suspendParentDelegate_cannotBeCopied() {
+        val delegate = SuspendBindingImpls.SuspendParentDelegate<SuspendTestModule, Unit, String>(SuspendTestModule::class, "ServerModule") { name }
+        assertFailsWith<IllegalStateException> { SuspendBindingImpls.copyOf(delegate) }
+    }
+
+    @OptIn(InternalInaraGeneration::class)
+    @Test
     fun suspendDelegate_toString_namesTheClassItDelegatesTo() {
         assertEquals(
             "[delegated to SuspendTestModule]",
-            SuspendBindingImpls.SuspendDelegate<SuspendTestModule, Unit, String>(SuspendTestModule::class) { name }.toString(),
+            SuspendBindingImpls.SuspendShadowDelegate<SuspendTestModule, Unit, String>(SuspendTestModule::class) { name }.toString(),
         )
     }
 
@@ -108,6 +116,21 @@ class SuspendBindingsTest {
             assertNotSame(binding, copy)
             assertEquals(binding.toString(), copy.toString())
         }
+    }
+
+    @OptIn(InternalInaraGeneration::class)
+    @Test
+    fun copyOr_copiesTheCurrentBindingOnlyForCopy() {
+        val current = single<SuspendTestModule, Any> { Any() }
+        assertNotSame(current, SuspendBindingImpls.copyOr(SuspendBindingImpls.Copy, current))
+
+        val override = value<SuspendTestModule, Any>("override")
+        assertSame(override, SuspendBindingImpls.copyOr(override, current))
+
+        val absent: SuspendBinding<SuspendTestModule, Unit, String>? = null
+        assertNull(SuspendBindingImpls.copyOr(SuspendBindingImpls.Copy, absent))
+        val bound: SuspendBinding<SuspendTestModule, Unit, String>? = value("x")
+        assertNull(SuspendBindingImpls.copyOr(null, bound))
     }
 
     @OptIn(InternalInaraGeneration::class)

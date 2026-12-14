@@ -10,11 +10,17 @@ import kotlin.test.assertTrue
 import org.jetbrains.kotlin.compiler.plugin.ExperimentalCompilerApi
 
 /**
- * Golden test: verifies the exact shape of the `copy<Module>` extension function(s) generated
- * alongside the implementation class(es)/builder(s), and of their deprecated `copy` counterparts -
- * see [buildCopyFunctions].
+ * Golden test: verifies the exact shape of the `copy<Module>` extension function(s) and of the
+ * `Inara<Module>Copy` interface generated alongside the implementation class(es)/builder(s), and how
+ * a copy behaves - see [buildCopyFunctions].
  */
 class DIModuleCopyTest {
+
+    /** [this] without whitespace, nor trailing commas: KotlinPoet wraps a long parameter list. */
+    private fun String.compact(): String = replace(Regex("\\s+"), "").replace(",)", ")")
+
+    private fun assertContainsCode(expected: String, generated: String) =
+        assertTrue(expected.compact() in generated.compact(), generated)
 
     @Test
     fun simpleModule_generatesNoArgAndMemberOverrideCopy() {
@@ -42,28 +48,105 @@ class DIModuleCopyTest {
 
         val generated = compilation.generatedSource("sample/copy", "InaraNetworkModule.kt")
 
+        assertTrue("@file:OptIn(InternalInaraGeneration::class)" in generated, generated)
         assertEquals(2, Regex("""fun NetworkModule\.copyNetworkModule\(""").findAll(generated).count(), generated)
 
-        assertTrue(Regex("""public fun NetworkModule\.copyNetworkModule\(\): NetworkModule = InaraNetworkModule\(\s*baseUrlBinding = if \(this@copyNetworkModule is InaraNetworkModule\) BindingImpls\.copyOf\(this@copyNetworkModule\.baseUrlBinding\)""").containsMatchIn(generated), generated)
+        // Every copy function calls the receiver's copy function, which only a generated module has.
+        val receiver = "(this as? InaraNetworkModuleCopy ?: BindingImpls.notCopyable(this, \"NetworkModule\")).inaraCopy_sample_copy_NetworkModule("
+        assertTrue("public fun NetworkModule.copyNetworkModule(): NetworkModule = $receiver" in generated, generated)
+        assertTrue("baseUrl = BindingImpls.Copy," in generated, generated)
 
-        assertTrue("@file:OptIn(InternalInaraGeneration::class)" in generated, generated)
-        // Each parameter defaults to the receiver's own stored binding when it's the generated
-        // implementation, falling back to a current-value delegate for any other implementation.
-        assertTrue(
-            "baseUrl: Binding<NetworkModule, Unit, String> = if (this@copyNetworkModule is InaraNetworkModule) BindingImpls.copyOf(this@copyNetworkModule.baseUrlBinding) else BindingImpls.Delegate(this@copyNetworkModule::class) { this@copyNetworkModule.baseUrl }" in generated,
+        // Each parameter of the member-override copy defaults to a copy of the receiver's binding.
+        assertTrue("baseUrl: Binding<NetworkModule, Unit, String> = BindingImpls.Copy," in generated, generated)
+        assertTrue("httpClient: Binding<NetworkModule, Unit, HttpClient> = BindingImpls.Copy," in generated, generated)
+        assertTrue("context: Binding<NetworkModule, Int, Context> = BindingImpls.Copy," in generated, generated)
+        assertTrue("): NetworkModule = $receiver" in generated, generated)
+        assertTrue("baseUrl = baseUrl," in generated, generated)
+    }
+
+    @Test
+    fun copyInterface_isImplementedByTheGeneratedClass() {
+        val source = SourceFile.kotlin(
+            "NetworkModule.kt",
+            """
+            package sample.copy
+
+            import org.kodein.di.inara.DIModule
+
+            @DIModule
+            interface NetworkModule {
+                val baseUrl: String
+                fun httpClient(): Any
+            }
+            """
+        )
+
+        val compilation = compile(source)
+        assertEquals(ExitCode.OK, compilation.exitCode, compilation.messages)
+
+        val generated = compilation.generatedSource("sample/copy", "InaraNetworkModule.kt")
+
+        assertTrue("@InternalInaraGeneration\npublic interface InaraNetworkModuleCopy {" in generated, generated)
+        // The parameters are sorted by name: a module read from a library lists its members in another order.
+        assertContainsCode(
+            "public fun inaraCopy_sample_copy_NetworkModule(baseUrl: Binding<NetworkModule, Unit, String>, httpClient: Binding<NetworkModule, Unit, Any>): NetworkModule\n}",
             generated,
         )
-        assertTrue(
-            "httpClient: Binding<NetworkModule, Unit, HttpClient> = if (this@copyNetworkModule is InaraNetworkModule) BindingImpls.copyOf(this@copyNetworkModule.httpClientBinding) else BindingImpls.Delegate(this@copyNetworkModule::class) { this@copyNetworkModule.httpClient() }" in generated,
+        assertTrue(") : NetworkModule,\n    InaraNetworkModuleCopy {" in generated, generated)
+        assertContainsCode(
+            "): NetworkModule = InaraNetworkModule(" +
+                "baseUrlBinding = BindingImpls.copyOr(baseUrl, this.baseUrlBinding)," +
+                "httpClientBinding = BindingImpls.copyOr(httpClient, this.httpClientBinding))",
             generated,
         )
-        assertTrue(
-            "context: Binding<NetworkModule, Int, Context> = if (this@copyNetworkModule is InaraNetworkModule) BindingImpls.copyOf(this@copyNetworkModule.contextBinding) else BindingImpls.Delegate(this@copyNetworkModule::class) { this@copyNetworkModule.context(it) }" in generated,
-            generated,
+    }
+
+    @Test
+    fun childModule_implementsTheCopyFunctionOfEveryAncestor() {
+        val source = SourceFile.kotlin(
+            "Modules.kt",
+            """
+            package sample.copy
+
+            import org.kodein.di.inara.DIModule
+
+            @DIModule
+            interface NetworkModule {
+                val baseUrl: String
+            }
+
+            @DIModule
+            interface WebModule : NetworkModule {
+                fun webSocketClient(): Any
+            }
+
+            @DIModule
+            interface AppModule : WebModule {
+                val name: String
+            }
+            """
         )
-        assertTrue("baseUrlBinding = baseUrl" in generated, generated)
-        assertTrue("httpClientBinding = httpClient" in generated, generated)
-        assertTrue("contextBinding = context" in generated, generated)
+
+        val compilation = compile(source)
+        assertEquals(ExitCode.OK, compilation.exitCode, compilation.messages)
+
+        val web = compilation.generatedSource("sample/copy", "InaraWebModule.kt")
+        assertTrue("public interface InaraWebModuleCopy : InaraNetworkModuleCopy {" in web, web)
+        // A copy as a NetworkModule is a copy of the whole WebModule.
+        assertTrue(
+            Regex(
+                Regex.escape("override fun inaraCopy_sample_copy_NetworkModule(baseUrl: Binding<NetworkModule, Unit, String>): NetworkModule = inaraCopy_sample_copy_WebModule(") + "\\s*" +
+                    Regex.escape("baseUrl = baseUrl,") + "\\s*" +
+                    Regex.escape("webSocketClient = BindingImpls.Copy,")
+            ).containsMatchIn(web),
+            web,
+        )
+
+        // Only the closest ancestor is extended, but every ancestor's function is implemented.
+        val app = compilation.generatedSource("sample/copy", "InaraAppModule.kt")
+        assertTrue("public interface InaraAppModuleCopy : InaraWebModuleCopy {" in app, app)
+        assertTrue("override fun inaraCopy_sample_copy_NetworkModule(" in app, app)
+        assertTrue("override fun inaraCopy_sample_copy_WebModule(" in app, app)
     }
 
     @Test
@@ -86,11 +169,16 @@ class DIModuleCopyTest {
         val generated = compilation.generatedSource("sample/copy", "InaraEmptyModule.kt")
 
         assertEquals(1, Regex("""fun EmptyModule\.copyEmptyModule\(""").findAll(generated).count(), generated)
-        assertTrue(Regex("""public fun EmptyModule\.copyEmptyModule\(\): EmptyModule = InaraEmptyModule\(\s*\)""").containsMatchIn(generated), generated)
+        assertTrue(
+            Regex(
+                Regex.escape("public fun EmptyModule.copyEmptyModule(): EmptyModule = (this as? InaraEmptyModuleCopy ?: BindingImpls.notCopyable(this, \"EmptyModule\")).inaraCopy_sample_copy_EmptyModule(") + "\\s*\\)"
+            ).containsMatchIn(generated),
+            generated,
+        )
     }
 
     @Test
-    fun defaultBodyMember_copyParameterStaysNullableAndPassesTheStoredBindingThrough() {
+    fun defaultBodyMember_copyParameterStaysNullable() {
         val source = SourceFile.kotlin(
             "DefaultsModule.kt",
             """
@@ -111,29 +199,21 @@ class DIModuleCopyTest {
 
         val generated = compilation.generatedSource("sample/copy", "InaraDefaultsModule.kt")
 
-        // name (no default implementation): its parameter defaults to the receiver's stored
-        // binding, so omitting it changes nothing - even a not-yet-resolved single/multiplex keeps
-        // its memo. A non-generated implementation falls back to a current-value delegate.
-        assertTrue(
-            "name: Binding<DefaultsModule, Unit, String> = if (this@copyDefaultsModule is InaraDefaultsModule) BindingImpls.copyOf(this@copyDefaultsModule.nameBinding) else BindingImpls.Delegate(this@copyDefaultsModule::class) { this@copyDefaultsModule.name }" in generated,
-            generated,
-        )
+        assertTrue("name: Binding<DefaultsModule, Unit, String> = BindingImpls.Copy," in generated, generated)
 
         // greeting (default implementation): parameter is still nullable so a caller can pass an
-        // explicit `null` to force the interface's own body back. Its default is the receiver's
-        // stored binding, which is itself `null` when the member was never bound - the body then
-        // re-runs against the *new* module, seeing `name` if that's overridden in the same call.
-        assertTrue(
-            "greeting: Binding<DefaultsModule, Unit, String>? = if (this@copyDefaultsModule is InaraDefaultsModule) BindingImpls.copyOf(this@copyDefaultsModule.greetingBinding) else BindingImpls.Delegate(this@copyDefaultsModule::class) { this@copyDefaultsModule.greeting() }" in generated,
-            generated,
-        )
+        // explicit `null` to force the interface's own body back. Its default copies the receiver's
+        // binding, which is itself `null` when the member was never bound - the body then re-runs
+        // against the *new* module, seeing `name` if that's overridden in the same call.
+        assertContainsCode("greeting: Binding<DefaultsModule, Unit, String>? = BindingImpls.Copy): DefaultsModule", generated)
+        assertContainsCode("fun inaraCopy_sample_copy_DefaultsModule(greeting: Binding<DefaultsModule, Unit, String>?, name: Binding<DefaultsModule, Unit, String>)", generated)
 
         // The builder function's parameter for a default-body member is unchanged: `? = null`.
         assertTrue("greeting: Binding<DefaultsModule, Unit, String>? = null" in generated, generated)
     }
 
     @Test
-    fun suspendMember_copyUsesSuspendDelegate() {
+    fun suspendMember_copyUsesSuspendCopy() {
         val source = SourceFile.kotlin(
             "AsyncModule.kt",
             """
@@ -153,10 +233,8 @@ class DIModuleCopyTest {
 
         val generated = compilation.generatedSource("sample/copy", "InaraAsyncModule.kt")
 
-        assertTrue(
-            "load: SuspendBinding<AsyncModule, Unit, String> = if (this@copyAsyncModule is InaraAsyncModule) SuspendBindingImpls.copyOf(this@copyAsyncModule.loadBinding) else SuspendBindingImpls.SuspendDelegate(this@copyAsyncModule::class) { this@copyAsyncModule.load() }" in generated,
-            generated,
-        )
+        assertTrue("load: SuspendBinding<AsyncModule, Unit, String> = SuspendBindingImpls.Copy" in generated, generated)
+        assertTrue("loadBinding = SuspendBindingImpls.copyOr(load, this.loadBinding)," in generated, generated)
     }
 
     @Test
@@ -180,10 +258,11 @@ class DIModuleCopyTest {
 
         val generated = compilation.generatedSource("sample/copy", "InaraInternalModule.kt")
 
-        // The implementation class mirrors the interface's visibility - internal here, so it can't
-        // expose the internal InternalModule supertype.
-        assertTrue("@InternalInaraGeneration\n@InaraGenerated(format = 1)\ninternal class InaraInternalModule(" in generated, generated)
-        assertTrue(Regex("""internal fun InternalModule\.copyInternalModule\(\): InternalModule = InaraInternalModule\(""").containsMatchIn(generated), generated)
+        // The implementation class and the copy interface mirror the interface's visibility - internal
+        // here, so they can't expose the internal InternalModule supertype.
+        assertTrue("@InternalInaraGeneration\n@InaraGenerated(format = 2)\ninternal class InaraInternalModule(" in generated, generated)
+        assertTrue("@InternalInaraGeneration\ninternal interface InaraInternalModuleCopy {" in generated, generated)
+        assertTrue("internal fun InternalModule.copyInternalModule(): InternalModule = (this as? InaraInternalModuleCopy" in generated, generated)
         assertTrue(
             Regex("""internal fun InternalModule\.copyInternalModule\(\s*secret""").containsMatchIn(generated),
             generated,
@@ -221,34 +300,23 @@ class DIModuleCopyTest {
 
         assertEquals(3, Regex("""fun Module3\.copyModule3\(""").findAll(generated).count(), generated)
 
-        assertTrue("public fun Module3.copyModule3(): Module3 = InaraModule3(" in generated, generated)
+        val receiver = "(this as? InaraModule3Copy ?: BindingImpls.notCopyable(this, \"Module3\")).inaraCopy_sample_copy_inheritance_Module3("
+        assertTrue("public fun Module3.copyModule3(): Module3 = $receiver" in generated, generated)
 
-        // Member-override overload: one parameter per member, inherited included, all on Module3,
-        // each a single-holder guard over the one implementation class.
-        assertTrue(
-            "a: Binding<Module3, Unit, TypeA> = if (this@copyModule3 is InaraModule3) BindingImpls.copyOf(this@copyModule3.aBinding) else BindingImpls.Delegate(this@copyModule3::class) { this@copyModule3.a }" in generated,
-            generated,
-        )
-        assertTrue(
-            "c: Binding<Module3, Unit, TypeC> = if (this@copyModule3 is InaraModule3) BindingImpls.copyOf(this@copyModule3.cBinding) else BindingImpls.Delegate(this@copyModule3::class) { this@copyModule3.c }" in generated,
-            generated,
-        )
+        // Member-override overload: one parameter per member, inherited included, all on Module3.
+        assertTrue("a: Binding<Module3, Unit, TypeA> = BindingImpls.Copy," in generated, generated)
+        assertTrue("c: Binding<Module3, Unit, TypeC> = BindingImpls.Copy," in generated, generated)
 
-        // Module-override overload: one parameter per @DIModule parent, defaulting to the receiver.
-        // It builds the same InaraModule3; an inherited member takes its binding from the
-        // (possibly swapped) parent, an own member from the receiver.
-        assertTrue("public fun Module3.copyModule3(module1: Module1 = this, module2: Module2 = this): Module3 = InaraModule3(" in generated, generated)
+        // Module-override overload: one parameter per @DIModule parent, defaulting to the receiver. An
+        // inherited member of a swapped parent takes a copy of the new parent's binding, any other
+        // member a copy of the receiver's.
+        assertTrue("public fun Module3.copyModule3(module1: Module1 = this, module2: Module2 = this): Module3 = $receiver" in generated, generated)
         assertTrue(
-            Regex(
-                Regex.escape("aBinding = when {") + "\\s*" +
-                    Regex.escape("module1 !== this@copyModule3 -> if (module1 is InaraModule1) BindingImpls.copyOf(module1.aBinding) else BindingImpls.Delegate(module1::class) { module1.a }") + "\\s*" +
-                    Regex.escape("this@copyModule3 is InaraModule3 -> BindingImpls.copyOf(this@copyModule3.aBinding)") + "\\s*" +
-                    Regex.escape("else -> BindingImpls.Delegate(this@copyModule3::class) { this@copyModule3.a }") + "\\s*\\}"
-            ).containsMatchIn(generated),
+            "a = if (module1 !== this@copyModule3) BindingImpls.copyOf(if (module1 is InaraModule1) module1.aBinding else BindingImpls.ParentDelegate(module1::class, \"Module1\") { module1.a }) else BindingImpls.Copy," in generated,
             generated,
         )
         val moduleOverrideCall = generated.substringAfter("copyModule3(module1: Module1 = this").substringBefore("fun Module3.shadowModule3")
-        assertTrue("cBinding = if (this@copyModule3 is InaraModule3) BindingImpls.copyOf(this@copyModule3.cBinding) else BindingImpls.Delegate(this@copyModule3::class) { this@copyModule3.c }" in moduleOverrideCall, generated)
+        assertTrue("c = BindingImpls.Copy," in moduleOverrideCall, generated)
     }
 
     @Test
@@ -280,23 +348,11 @@ class DIModuleCopyTest {
 
         val generated = compilation.generatedSource("sample/copy/inheritance", "InaraModule3.kt")
 
-        assertTrue("InaraDelegatedModule3" !in generated, generated)
         assertEquals(2, Regex("""fun Module3\.copyModule3\(""").findAll(generated).count(), generated)
-
-        assertTrue("public fun Module3.copyModule3(): Module3 = InaraModule3(" in generated, generated)
-        // No delegated class here, so every member's default is a single-holder guard.
-        assertTrue(
-            "a: Binding<Module3, Unit, TypeA> = if (this@copyModule3 is InaraModule3) BindingImpls.copyOf(this@copyModule3.aBinding) else BindingImpls.Delegate(this@copyModule3::class) { this@copyModule3.a }" in generated,
-            generated,
-        )
-        assertTrue(
-            "b: Binding<Module3, Unit, TypeB> = if (this@copyModule3 is InaraModule3) BindingImpls.copyOf(this@copyModule3.bBinding) else BindingImpls.Delegate(this@copyModule3::class) { this@copyModule3.b }" in generated,
-            generated,
-        )
-        assertTrue(
-            "c: Binding<Module3, Unit, TypeC> = if (this@copyModule3 is InaraModule3) BindingImpls.copyOf(this@copyModule3.cBinding) else BindingImpls.Delegate(this@copyModule3::class) { this@copyModule3.c }" in generated,
-            generated,
-        )
+        assertTrue("public interface InaraModule3Copy : InaraModule1Copy, InaraModule2Copy {" in generated, generated)
+        assertTrue("a: Binding<Module3, Unit, TypeA> = BindingImpls.Copy," in generated, generated)
+        assertTrue("b: Binding<Module3, Unit, TypeB> = BindingImpls.Copy," in generated, generated)
+        assertTrue("c: Binding<Module3, Unit, TypeC> = BindingImpls.Copy," in generated, generated)
     }
 
     private fun runHarness(source: SourceFile, pkg: String): Array<Any?> {
@@ -561,5 +617,177 @@ class DIModuleCopyTest {
         )
 
         assertEquals(listOf("original", "original-shade", "copied", "copied-shade", "original", "dark"), results.toList())
+    }
+
+    @Test
+    fun ancestorCopy_ofAGeneratedChild_copiesTheWholeChild() {
+        val results = runHarness(
+            SourceFile.kotlin(
+                "AncestorCopy.kt",
+                """
+                package sample.ancestorcopy
+
+                import org.kodein.di.inara.DIModule
+                import org.kodein.di.inara.Binding.Bindings.single
+                import org.kodein.di.inara.Binding.Bindings.value
+
+                @DIModule
+                interface NetworkModule {
+                    val baseUrl: String
+                    val client: Any
+                }
+
+                @DIModule
+                interface WebModule : NetworkModule {
+                    val socket: String
+                }
+
+                object Harness {
+                    @JvmStatic
+                    fun run(): Array<Any?> {
+                        val web = WebModule(
+                            baseUrl = value("prod"),
+                            client = single { Any() },
+                            socket = single { "ws:${'$'}baseUrl" },
+                        )
+                        val client = web.client
+                        val socket = web.socket
+                        val copy: NetworkModule = web.copyNetworkModule(baseUrl = value("test"))
+                        return arrayOf(
+                            copy is WebModule, copy.baseUrl, copy.client === client,
+                            (copy as WebModule).socket, web.socket === socket, web.baseUrl,
+                        )
+                    }
+                }
+                """
+            ),
+            "sample.ancestorcopy",
+        )
+
+        // [0] the copy is a WebModule: the only module the WebModule's bindings can run in
+        // [1] the override applies
+        // [2] the copy builds its own single
+        // [3] a member of the child only, copied, sees the override
+        // [4, 5] the original is untouched
+        assertEquals(listOf<Any?>(true, "test", false, "ws:test", true, "prod"), results.toList())
+    }
+
+    @Test
+    fun handWrittenModule_cannotBeCopied() {
+        val results = runHarness(
+            SourceFile.kotlin(
+                "HandWritten.kt",
+                """
+                package sample.handwritten
+
+                import org.kodein.di.inara.DIModule
+                import org.kodein.di.inara.Binding.Bindings.value
+
+                @DIModule
+                interface NetworkModule {
+                    val baseUrl: String
+                }
+
+                object ManualNetworkModule : NetworkModule {
+                    override val baseUrl: String get() = "manual"
+                }
+
+                object Harness {
+                    @JvmStatic
+                    fun run(): Array<Any?> {
+                        val noArg = runCatching { ManualNetworkModule.copyNetworkModule() }.exceptionOrNull()
+                        val override = runCatching { ManualNetworkModule.copyNetworkModule(baseUrl = value("x")) }.exceptionOrNull()
+                        val shadowed = ManualNetworkModule.shadowNetworkModule(baseUrl = value("x"))
+                        return arrayOf(noArg?.let { it::class.simpleName }, noArg?.message, override?.let { it::class.simpleName }, shadowed.baseUrl)
+                    }
+                }
+                """
+            ),
+            "sample.handwritten",
+        )
+
+        assertEquals("IllegalStateException", results[0])
+        assertEquals(
+            "ManualNetworkModule was not generated by Inara: it cannot be copied as a NetworkModule. " +
+                "Use shadowNetworkModule instead, which reads its members without copying them.",
+            results[1],
+        )
+        assertEquals("IllegalStateException", results[2])
+        assertEquals("x", results[3])
+    }
+
+    /**
+     * A member that a module redeclares - with a narrower type, through a plain supertype that gives it
+     * its own arguments class, or without the default body a `null` stands for - takes a binding that an
+     * ancestor's copy function parameter does not fit: through that function, it can only be copied.
+     */
+    @Test
+    fun redeclaredMember_canOnlyBeCopiedThroughAnAncestorsCopy() {
+        val source = SourceFile.kotlin(
+            "Redeclared.kt",
+            """
+            package sample.redeclared
+
+            import org.kodein.di.inara.DIModule
+            import org.kodein.di.inara.Binding.Bindings.factory
+            import org.kodein.di.inara.Binding.Bindings.provider
+            import org.kodein.di.inara.Binding.Bindings.single
+            import org.kodein.di.inara.Binding.Bindings.value
+
+            @DIModule
+            interface BaseModule {
+                val value: Any
+                fun greet(): String = "hi"
+                fun sum(a: Int, b: Int): Int
+                val label: String
+            }
+
+            interface Redeclaring : BaseModule {
+                override val value: String
+                abstract override fun greet(): String
+            }
+
+            @DIModule
+            interface LeafModule : Redeclaring
+
+            object Harness {
+                @JvmStatic
+                fun run(): Array<Any?> {
+                    val leaf = LeafModule(
+                        value = single { "v" },
+                        greet = provider { "hello" },
+                        sum = factory { it.a + it.b },
+                        label = value("leaf"),
+                    )
+                    val copied = leaf.copyBaseModule(label = value("copied"))
+                    fun failure(block: () -> Unit) = runCatching(block).exceptionOrNull()?.message
+                    return arrayOf(
+                        copied is LeafModule, copied.label, copied.value, copied.greet(), copied.sum(1, 2),
+                        failure { leaf.copyBaseModule(value = value(42)) },
+                        failure { leaf.copyBaseModule(greet = null) },
+                        failure { leaf.copyBaseModule(sum = factory { 0 }) },
+                    )
+                }
+            }
+            """
+        )
+        val compilation = compile(source)
+        assertEquals(ExitCode.OK, compilation.exitCode, compilation.messages)
+        val generated = compilation.generatedSource("sample/redeclared", "InaraLeafModule.kt")
+        assertTrue("BindingImpls.requireCopy(`value`, \"value\", \"copyBaseModule\", \"LeafModule\", \"copyLeafModule\")" in generated, generated)
+        assertTrue("BindingImpls.requireCopy(greet, \"greet\", \"copyBaseModule\", \"LeafModule\", \"copyLeafModule\")" in generated, generated)
+        assertTrue("BindingImpls.requireCopy(sum, \"sum\", \"copyBaseModule\", \"LeafModule\", \"copyLeafModule\")" in generated, generated)
+        assertTrue("BindingImpls.requireCopy(label" !in generated, generated)
+
+        val harnessClass = compilation.classLoader.loadClass("sample.redeclared.Harness")
+        @Suppress("UNCHECKED_CAST")
+        val results = harnessClass.getMethod("run").invoke(null) as Array<Any?>
+        assertEquals(listOf<Any?>(true, "copied", "v", "hello", 3), results.take(5))
+        for ((index, member) in listOf("value", "greet", "sum").withIndex()) {
+            assertEquals(
+                "copyBaseModule cannot override '$member' on a LeafModule, which redeclares it: use copyLeafModule instead.",
+                results[5 + index],
+            )
+        }
     }
 }

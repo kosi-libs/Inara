@@ -1196,6 +1196,29 @@ class DIModuleValidationTest {
     }
 
     @Test
+    fun memberNamedLikeAnAncestorsCopyInterfaceFunction_isRejected() {
+        assertRejected(
+            "A member named 'inaraCopy_sample_validation_ServerModule' clashes with the " +
+                "'inaraCopy_sample_validation_ServerModule' function generated for 'ServerModule'.",
+            """
+            package sample.validation
+
+            import org.kodein.di.inara.DIModule
+
+            @DIModule
+            interface ServerModule {
+                val server: String
+            }
+
+            @DIModule
+            interface AppModule : ServerModule {
+                val inaraCopy_sample_validation_ServerModule: String
+            }
+            """
+        )
+    }
+
+    @Test
     fun memberNamedLikeAParentsCopyFunction_isRejected() {
         assertRejected(
             "A member named 'copyServerModule' clashes with the 'copyServerModule' function generated for 'ServerModule'.",

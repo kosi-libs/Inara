@@ -27,7 +27,7 @@ It will then be replaced by `AppModule.copy(of = appModule, /*...*/)`, which is 
 [#named-after-the-module]
 == Named after the module
 
-A module can also call the copy function of each of its `@DIModule` ancestors, which builds that ancestor:
+A module can also call the copy function of each of its `@DIModule` ancestors, which takes the members of that ancestor:
 
 [source,kotlin]
 ----
@@ -45,9 +45,27 @@ val copiedApp: AppModule = app.copyAppModule(port = Binding.value(8080)) // <1>
 val copiedServer: ServerModule = app.copyServerModule(port = Binding.value(8080)) // <2>
 ----
 <1> Builds an `AppModule`, even though only an inherited member is overridden.
-<2> Builds a `ServerModule`, which has no `name`.
+<2> Also builds an `AppModule`, seen as a `ServerModule`.
 
-Because each function carries the name of the module it builds, a call always says which one it builds, and never matches the function of another module.
+Because each function carries the name of the module it is typed on, a call always says which one it means, and never matches the function of another module.
+
+A copy function always copies the whole module it is called on, whatever type it is seen as.
+The bindings of an `AppModule` may read any member of an `AppModule`, so they can only run in a new `AppModule`, which gets its own copy of every binding, `name` included:
+
+[source,kotlin]
+----
+fun testServer(server: ServerModule): ServerModule = server.copyServerModule(port = Binding.value(0))
+
+testServer(app) is AppModule // true
+----
+
+[IMPORTANT]
+====
+A module may redeclare a member it inherits, through a plain interface: with a narrower type, or without its default body.
+A member with several parameters, inherited through a plain interface, also gets an arguments class of the module's own.
+A binding typed for the ancestor does not fit such a member, so the ancestor's copy function can only copy it.
+Passing it a binding for that member throws an `IllegalArgumentException`: override it with the module's own copy function instead.
+====
 
 
 [#copied-bindings-have-their-own-state]
@@ -76,8 +94,13 @@ parent.hello // "Hello, John" <2>
 Bindings that do not keep any state, like `value`, `provider` and `factory`, are not duplicated: they always run against the module they are accessed through.
 xref:bindings.adoc#detached[Detached bindings] are not duplicated either: a copy keeps them, and so shares their instance.
 
-NOTE: A module that implements the interface by hand has no bindings to copy.
-Its members are read through a delegate, so they keep whatever state that module has.
+A copy never shares the state of a binding with the original: when it cannot give a member its own state, it throws an `IllegalStateException` instead.
+That is the case of:
+
+* a module that implements the interface by hand, which has no bindings to copy: use xref:shadow.adoc[`shadow<Module>`] to build a module on top of it instead;
+* a xref:composition.adoc#shared-bindings[composed module] that reads members from a parent Inara did not build as that very module.
+
+A xref:shadow.adoc#copying-a-shadow[shadow] can be copied: the members it overrides get their own state, and the others still belong to the module it shadows.
 
 TIP: To share the original's state instead, and keep the original from ever seeing your overrides, use xref:shadow.adoc[`shadow<Module>`].
 

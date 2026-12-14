@@ -200,8 +200,10 @@ class DIModuleLibraryVersionTest {
         )
     }
 
+    // Its generated class implements the copy interface of every @DIModule ancestor, so a plain module
+    // reads the generated code of the libraries it extends too.
     @Test
-    fun nonComposedModule_doesNotReadTheLibrariesItExtends() {
+    fun nonComposedModule_extendingAnOutOfDateLibrary_isACompileError() {
         val domainAV2 = domainA("repoA", "auditLog")
         val app = compile(
             listOf(
@@ -220,8 +222,11 @@ class DIModuleLibraryVersionTest {
             ),
             listOf(base, domainAV2, domainB, business),
         )
-        assertEquals(ExitCode.OK, app.exitCode, app.messages)
-        assertTrue("auditLog: Binding<AppModule, Unit, String>" in app.generatedSource("sample/app", "InaraAppModule.kt"))
+        assertEquals(ExitCode.COMPILATION_ERROR, app.exitCode, app.messages)
+        assertTrue(
+            "'BusinessModule' was compiled against another version of 'DomainAModule' (member 'auditLog' added)" in app.messages,
+            app.messages,
+        )
     }
 
     @Test
@@ -351,7 +356,7 @@ class DIModuleLibraryVersionTest {
     }
 
     @Test
-    fun nonComposedModuleExtendingALibraryCompiledByAnotherInaraVersion_isNotChecked() {
+    fun nonComposedModuleExtendingALibraryCompiledByAnotherInaraVersion_isACompileError() {
         val library = compile(listOf(legacyLibrary), withProcessor = false)
         assertEquals(ExitCode.OK, library.exitCode, library.messages)
         val app = compile(
@@ -371,8 +376,11 @@ class DIModuleLibraryVersionTest {
             ),
             listOf(library),
         )
-        assertEquals(ExitCode.OK, app.exitCode, app.messages)
-        assertTrue("inaraCheckSignatures" !in app.generatedSource("sample/app", "InaraAppModule.kt"))
+        assertEquals(ExitCode.COMPILATION_ERROR, app.exitCode, app.messages)
+        assertTrue(
+            "'LibModule' was compiled by another version of Inara: recompile the library declaring it with this one." in app.messages,
+            app.messages,
+        )
     }
 
     private val legacyLibrary = SourceFile.kotlin(

@@ -6,10 +6,13 @@ import org.kodein.di.inara.tests.library.LibraryAuditModulePart
 import org.kodein.di.inara.tests.library.LibraryServerModule
 import org.kodein.di.inara.tests.library.LibraryService
 import org.kodein.di.inara.tests.library.Server
+import org.kodein.di.inara.tests.library.copyLibraryServerModule
 import org.kodein.di.inara.tests.library.setOfLibraryServices
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotSame
 import kotlin.test.assertSame
+import kotlin.test.assertTrue
 
 class LibraryModulesTest {
     private fun serverModule(portNumber: Int) = LibraryServerModule(
@@ -34,6 +37,27 @@ class LibraryModulesTest {
 
         assertEquals(8080, app.server.port)
         assertEquals("users:true", app.endpoint("users", true))
+    }
+
+    @Test
+    fun copyingAsALibraryModule_copiesTheWholeExtendingModule() {
+        val app = AppOnLibraryModule(
+            port = Binding.value(8080),
+            server = Binding.single { Server(port) },
+            endpoint = Binding.factory { "$appName/${it.path}" },
+            serverService = Binding.value(LibraryService("server")),
+            appName = Binding.value("app"),
+            appService = Binding.value(LibraryService("app")),
+        )
+        val server = app.server
+
+        val copy = app.copyLibraryServerModule(port = Binding.value(9090))
+
+        assertTrue(copy is AppOnLibraryModule)
+        assertNotSame(server, copy.server)
+        assertEquals(9090, copy.server.port)
+        assertEquals("app/users", copy.endpoint("users", false))
+        assertSame(server, app.server)
     }
 
     @Test

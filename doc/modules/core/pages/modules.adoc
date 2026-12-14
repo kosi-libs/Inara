@@ -115,6 +115,7 @@ Some member names are reserved for the code Inara generates, and the processor r
 * `of`, reserved for the `AppModule.copy(of = appModule, /*...*/)` that is to replace `appModule.copyAppModule(/*...*/)` (see xref:copy.adoc[]);
 * `arg` followed by an uppercase letter, the naming convention of xref:factory:basics.adoc[`@DIFactory`];
 * `setOf<Set>`, for each xref:sets.adoc[set] the module has;
-* `inaraSetOf` and `inaraSuspendSetOf`, which the generated implementation uses to answer for its sets.
+* `inaraSetOf` and `inaraSuspendSetOf`, which the generated implementation uses to answer for its sets;
+* `inaraCopy_<package>_<Module>` (the package's dots replaced with underscores), for the module itself and for each of its `@DIModule` ancestors, which the generated implementation uses to build a copy.
 
 For the same reason, a module may not have the simple name of one of its `@DIModule` ancestors: both would generate the same `copy<Module>` and `shadow<Module>` functions.

@@ -53,7 +53,7 @@ class DIModuleInheritanceTest {
         assertTrue("InaraDelegatedModule3" !in generated, generated)
         assertEquals(1, Regex("""class InaraModule3\(""").findAll(generated).count(), generated)
         assertTrue("@file:OptIn(InternalInaraGeneration::class)" in generated, generated)
-        assertTrue("@InternalInaraGeneration\n@InaraGenerated(format = 1)\npublic class InaraModule3(" in generated, generated)
+        assertTrue("@InternalInaraGeneration\n@InaraGenerated(format = 2)\npublic class InaraModule3(" in generated, generated)
         assertTrue("public val aBinding: Binding<Module3, Unit, TypeA>," in generated, generated)
         assertTrue("public val bBinding: Binding<Module3, Unit, TypeB>," in generated, generated)
         assertTrue("public val cBinding: Binding<Module3, Unit, TypeC>," in generated, generated)
@@ -68,11 +68,11 @@ class DIModuleInheritanceTest {
         assertTrue("module1: Module1," in generated, generated)
         assertTrue("module2: Module2," in generated, generated)
         assertTrue(
-            "aBinding = if (module1 is InaraModule1) module1.aBinding else BindingImpls.Delegate(module1::class) { module1.a }" in generated,
+            "aBinding = if (module1 is InaraModule1) module1.aBinding else BindingImpls.ParentDelegate(module1::class, \"Module1\") { module1.a }" in generated,
             generated,
         )
         assertTrue(
-            "bBinding = if (module2 is InaraModule2) module2.bBinding else BindingImpls.Delegate(module2::class) { module2.b }" in generated,
+            "bBinding = if (module2 is InaraModule2) module2.bBinding else BindingImpls.ParentDelegate(module2::class, \"Module2\") { module2.b }" in generated,
             generated,
         )
         assertTrue("cBinding = c," in generated, generated)

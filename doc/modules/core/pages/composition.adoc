@@ -55,7 +55,8 @@ The bindings are therefore *shared* between the parent and the child: a `single`
 
 A memoized binding that is shared this way is built by whichever of the two modules accesses it first, with that module as its receiver.
 
-A parent that implements the interface by hand is read through a lightweight delegate to the parent instead.
+A parent that Inara did not build as that very module is read through a lightweight delegate to the parent instead: one that implements the interface by hand, or an instance of a module extending it.
+The child then does not hold the bindings of that parent's members, so it cannot give them their own state: it cannot be xref:copy.adoc[copied], and its copy functions throw an `IllegalStateException`.
 
 
 == Swapping a parent
@@ -70,6 +71,7 @@ val withOtherGreeter = app.copyAppModule(greeterModule = otherGreeter)
 Each parent parameter defaults to the module being copied, so omitted parents are kept as they are.
 A xref:partial-modules.adoc#swapping[partial] parent's part defaults to `null`, with the same meaning.
 As with any other xref:copy.adoc[copy], the new module gets its own copy of every binding, including those it takes from the parent you pass in: that parent keeps its own `single` instances to itself.
+The parent you pass in must therefore be built by Inara as that very module: any other one throws an `IllegalStateException`.
 
 
 == Restrictions

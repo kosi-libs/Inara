@@ -114,8 +114,8 @@ public fun <M, A, T> Binding<M, A, T>.suspend(): SuspendBinding<M, A, T> = Suspe
 /**
  * Implementation classes backing every [SuspendBinding] the [SuspendBinding.Bindings] factories
  * produce - the `suspend` counterpart to [BindingImpls]. Not for direct use, same as there -
- * [SuspendDelegate] and [copyOf] are public only because a generated `copy(...)` or `shadow(...)`
- * function needs them.
+ * [SuspendShadowDelegate], [SuspendParentDelegate], [Copy] and the functions of the companion are public only because generated
+ * functions need them.
  */
 @InternalInaraGeneration
 public class SuspendBindingImpls {
@@ -125,6 +125,18 @@ public class SuspendBindingImpls {
         @Suppress("UNCHECKED_CAST")
         public fun <B : SuspendBinding<*, *, *>?> copyOf(binding: B): B =
             binding?.copyBinding() as B
+
+        /** The `suspend` counterpart of [BindingImpls.copyOr]. */
+        public fun <B : SuspendBinding<*, *, *>?> copyOr(override: B, current: B): B =
+            if (override === Copy) copyOf(current) else override
+    }
+
+    /** The `suspend` counterpart of [BindingImpls.Copy]. */
+    public object Copy : SuspendBinding<Any?, Any?, Nothing> {
+        override suspend fun get(module: Any?, arg: Any?): Nothing =
+            throw IllegalStateException("SuspendBindingImpls.Copy is a marker for a generated copy function, not a binding.")
+        override fun copyBinding(): SuspendBinding<Any?, Any?, Nothing> = this
+        override fun toString(): String = "[copy]"
     }
 
     @PublishedApi
@@ -148,13 +160,21 @@ public class SuspendBindingImpls {
         override fun toString(): String = "factory { ${aCls?.simpleName ?: "?"} -> ${tCls?.simpleName ?: "?"} }"
     }
 
-    /** Reads [delegate]'s *current* value off the receiver on every [get] - functionally
-     * identical to [Factory], but under a name that reads correctly in generated `copy(...)`
-     * signatures (`= SuspendBindingImpls.SuspendDelegate(this@copy::class) { this@copy.member() }`).
-     * [cls] is the receiver's own runtime class - see [BindingImpls.Delegate] for why. */
-    public class SuspendDelegate<in M : Any, in A, out T>(private val cls: KClass<out M>, private val delegate: suspend M.(A) -> T) : SuspendBinding<M, A, T> {
+    /** The `suspend` counterpart of [BindingImpls.ShadowDelegate]: its own copy. */
+    public class SuspendShadowDelegate<in M : Any, in A, out T>(private val cls: KClass<out M>, private val delegate: suspend M.(A) -> T) : SuspendBinding<M, A, T> {
         override suspend fun get(module: M, arg: A): T = delegate(module, arg)
         override fun copyBinding(): SuspendBinding<M, A, T> = this
+        override fun toString(): String = "[delegated to ${cls.simpleName ?: "?"}]"
+    }
+
+    /** The `suspend` counterpart of [BindingImpls.ParentDelegate]: it cannot be copied. */
+    public class SuspendParentDelegate<in M : Any, in A, out T>(
+        private val cls: KClass<*>,
+        private val parentName: String,
+        private val delegate: suspend M.(A) -> T,
+    ) : SuspendBinding<M, A, T> {
+        override suspend fun get(module: M, arg: A): T = delegate(module, arg)
+        override fun copyBinding(): SuspendBinding<M, A, T> = BindingImpls.parentNotCopyable(cls, parentName)
         override fun toString(): String = "[delegated to ${cls.simpleName ?: "?"}]"
     }
 
@@ -167,7 +187,7 @@ public class SuspendBindingImpls {
     }
 
     /** Wraps a plain [Binding] behind the `suspend` [SuspendBinding.get] signature - backs
-     * [Binding.suspend]. Unlike [SuspendDelegate], there is no receiver instance to name here: this
+     * [Binding.suspend]. Unlike [SuspendShadowDelegate], there is no receiver instance to name here: this
      * doesn't forward to another module implementation, it just calls through to an already-built
      * [Binding], so [toString] mirrors that binding's own description instead of a delegate marker. */
     @PublishedApi

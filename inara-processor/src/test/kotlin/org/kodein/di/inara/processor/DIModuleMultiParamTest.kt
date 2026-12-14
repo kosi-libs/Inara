@@ -74,11 +74,12 @@ class DIModuleMultiParamTest {
         assertTrue("mult: Binding<Module, ModuleBindingArguments.Mult, Long>," in generated, generated)
         assertTrue("both: Binding<Module, ModuleBindingArguments.Both, String>," in generated, generated)
 
-        // copy delegate reconstruction: named args, no spread anywhere.
-        assertTrue("BindingImpls.Delegate(this@copyModule::class) { this@copyModule.va(str = it) }" in generated, generated)
-        assertTrue("BindingImpls.Delegate(this@copyModule::class) { this@copyModule.mult(s = it.s, i = it.i) }" in generated, generated)
-        assertTrue("BindingImpls.Delegate(this@copyModule::class) { this@copyModule.both(ids = it.ids, flag = it.flag) }" in generated, generated)
-        assertTrue("*" !in generated, generated)
+        // shadow delegate reconstruction: named args, no spread anywhere.
+        assertTrue("BindingImpls.ShadowDelegate(this@shadowModule::class) { this@shadowModule.va(str = it) }" in generated, generated)
+        assertTrue("BindingImpls.ShadowDelegate(this@shadowModule::class) { this@shadowModule.mult(s = it.s, i = it.i) }" in generated, generated)
+        assertTrue("BindingImpls.ShadowDelegate(this@shadowModule::class) { this@shadowModule.both(ids = it.ids, flag = it.flag) }" in generated, generated)
+        // No spread operator (a KDoc's `*` is followed by a space or a `/`).
+        assertTrue(Regex("""\*\w""").find(generated) == null, generated)
     }
 
     @Test
@@ -249,13 +250,13 @@ class DIModuleMultiParamTest {
 
         // `single` (one parameter, module-independent argument type) is carried across as-is.
         assertTrue(
-            "singleBinding = if (baseModule is InaraBaseModule) baseModule.singleBinding else BindingImpls.Delegate(baseModule::class) { baseModule.single(it) }" in generated,
+            "singleBinding = if (baseModule is InaraBaseModule) baseModule.singleBinding else BindingImpls.ParentDelegate(baseModule::class, \"BaseModule\") { baseModule.single(it) }" in generated,
             generated,
         )
         // `mult` (2+ parameters) shares BaseModuleBindingArguments.Mult with its parent, so it is
         // carried across the same way - a delegate only for a hand-written parent.
         assertTrue(
-            "multBinding = if (baseModule is InaraBaseModule) baseModule.multBinding else BindingImpls.Delegate(baseModule::class) { baseModule.mult(s = it.s, i = it.i) }" in generated,
+            "multBinding = if (baseModule is InaraBaseModule) baseModule.multBinding else BindingImpls.ParentDelegate(baseModule::class, \"BaseModule\") { baseModule.mult(s = it.s, i = it.i) }" in generated,
             generated,
         )
     }
